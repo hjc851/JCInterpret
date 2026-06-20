@@ -4,7 +4,6 @@ import javafx.scene.Scene
 import javafx.stage.Stage
 import jcinterpret.graphstudio.scene.GraphStudioScene
 import jcinterpret.graphstudio.util.FXMLResource
-import com.apple.eawt.Application as NSApplication
 import javafx.application.Application as FXApplication
 
 class Application: FXApplication() {

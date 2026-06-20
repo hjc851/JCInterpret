@@ -60,7 +60,7 @@ object PairwiseComparisonAutomator {
             Files.newBufferedWriter(results).use {
                 for ((lid, rscores) in scores) {
                     for ((rid, sim) in rscores) {
-                        it.appendln("${lid}\t${rid}\t${sim}")
+                        it.append("${lid}\t${rid}\t${sim}")
                     }
                 }
             }

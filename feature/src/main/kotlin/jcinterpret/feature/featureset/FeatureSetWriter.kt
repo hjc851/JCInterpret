@@ -46,7 +46,6 @@ object FeatureSetWriter {
             }
 
             fout.append("${featureNames.size+1} ${classes.getValue(id)}}")
-            fout.appendln()
 
             fs.cacheFeatureSet(id)
         }

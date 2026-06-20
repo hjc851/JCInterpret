@@ -217,7 +217,7 @@ object BytecodeExecutor {
 
     fun executeNextInstruction(ctx: ExecutionContext, frame: BytecodeExecutionFrame) {
         val instr = frame.nextByte()
-        val hexinstr = "%02X".format(instr).toLowerCase()
+        val hexinstr = "%02X".format(instr).lowercase()
         val handle = handles[hexinstr] ?: throw Exception("Unimplemented instruction hex ${hexinstr}")
         println(handle)
         handle.invoke(ctx, frame)

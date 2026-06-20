@@ -47,12 +47,12 @@ fun main(args: Array<String>) {
                 ) = result
 
                 val out = StringBuilder()
-                out.appendln("Comparing ${lid} vs ${rid}")
-                out.appendln("LSIM: ${lsim}")
-                out.appendln("RSIM: ${rsim}")
+                out.append("Comparing ${lid} vs ${rid}")
+                out.append("LSIM: ${lsim}")
+                out.append("RSIM: ${rsim}")
 
                 println(out.toString())
-                fout.appendln(out)
+                fout.append(out)
 
                 sims.getOrPut(lid) { ConcurrentHashMap() }.put(rid, lsim)
                 sims.getOrPut(rid) { ConcurrentHashMap() }.put(lid, rsim)

@@ -124,7 +124,7 @@ object AccuracyVariantComparisonAutomator {
             Files.newBufferedWriter(ds_results).use {
                 for ((lid, rscores) in sims) {
                     for ((rid, sim) in rscores) {
-                        it.appendln("${lid}\t${rid}\t${sim}")
+                        it.append("${lid}\t${rid}\t${sim}")
                     }
                 }
             }
