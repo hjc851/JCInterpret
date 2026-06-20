@@ -3,7 +3,6 @@ plugins {
     id 'org.jetbrains.kotlin.jvm' version '2.4.0'
 }
 
-
 group 'me.haydencheers'
 version '1.0-SNAPSHOT'
 
