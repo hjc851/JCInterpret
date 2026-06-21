@@ -27,7 +27,7 @@ object DSGenerator {
     val trns_chances = 10 .. 100 step 10
     val trns_levels = 1 .. 5
 
-    val mapper = ObjectMapper().registerModule(KotlinModule())
+    val mapper = ObjectMapper().registerModule(KotlinModule.Builder().build())
 
     val MAX_PARALLEL = 32
     val pool = Executors.newFixedThreadPool(MAX_PARALLEL)

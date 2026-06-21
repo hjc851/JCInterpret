@@ -31,7 +31,7 @@ object BulkPlagiariser {
         get() = _work.get()
         set(value) = _work.set(value)
 
-    val mapper = ObjectMapper().registerModule(KotlinModule())
+    val mapper = ObjectMapper().registerModule(KotlinModule.Builder().build())
 
     // CONFIG
     var DS_NAME = "Collected"

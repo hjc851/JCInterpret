@@ -70,7 +70,7 @@ object ResilienceNoiseFilteringComparisonAutomator {
     val sem = Semaphore(MAX_PARALLEL)
 
     val mapper = ObjectMapper()
-        .registerModule(KotlinModule())
+        .registerModule(KotlinModule.Builder().build())
 
     @JvmStatic
     fun main(args: Array<String>) {

@@ -9,7 +9,7 @@ import java.nio.file.Paths
 
 object NoiseFilteredSingleProjectComparator {
 
-    val mapper = ObjectMapper().registerModule(KotlinModule())
+    val mapper = ObjectMapper().registerModule(KotlinModule.Builder().build())
 
     @JvmStatic
     fun main(args: Array<String>) {

@@ -74,7 +74,7 @@ object PairwiseComparisonAutomator {
     }
 
     fun doComparison(root: Path): Map<String, Map<String, Double>> {
-        val mapper = ObjectMapper().registerModule(KotlinModule())
+        val mapper = ObjectMapper().registerModule(KotlinModule.Builder().build())
 
         val projects = Files.list(root)
             .filter { Files.isDirectory(it) && !Files.isHidden(it) }

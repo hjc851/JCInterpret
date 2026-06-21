@@ -39,7 +39,7 @@ object AccuracyVariantComparisonAutomator {
         val sem = Semaphore(MAX_PARALLEL)
 
         val mapper = ObjectMapper()
-            .registerModule(KotlinModule())
+            .registerModule(KotlinModule.Builder().build())
 
         for (ds in ds_names) {
             val ds_variant_root = variant_graphs.resolve(ds)

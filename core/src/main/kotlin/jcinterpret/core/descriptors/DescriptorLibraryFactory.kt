@@ -6,13 +6,21 @@ import java.nio.file.Path
 object DescriptorLibraryFactory {
     fun build (
         compilationUnits: List<CompilationUnit>,
-        libs: List<Path>
+        libs: List<Path>,
+        includeBootstrap: Boolean = false
     ): DescriptorLibrary {
+
+        val resolvers = mutableListOf<DescriptorResolver>(
+            BindingDescriptorResolver(compilationUnits),
+            ClassFileDescriptorResolver(libs)
+        )
+
+        if (includeBootstrap) {
+            resolvers.add(BootstrapDescriptorResolver())
+        }
+
         return DescriptorLibrary (
-            listOf(
-                BindingDescriptorResolver(compilationUnits),
-                ClassFileDescriptorResolver(libs)
-            )
+            resolvers
         )
     }
 }

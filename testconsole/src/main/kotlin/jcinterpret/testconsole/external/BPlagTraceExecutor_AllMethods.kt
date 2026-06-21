@@ -67,7 +67,7 @@ object BPlagTraceExecutor_AllMethods {
     val MX_HEAP = "-Xmx4G"
     val CONFIG_FILENAME = "config.json"
 
-    val mapper = ObjectMapper().registerModule(KotlinModule())
+    val mapper = ObjectMapper().registerModule(KotlinModule.Builder().build())
 
     @JvmStatic
     fun main(args: Array<String>) {

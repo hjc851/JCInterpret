@@ -74,7 +74,7 @@ object BPlagGraphComparator {
     val X_MX_HEAP = "-Xmx4G"
     val D_STREAM_PARALLELISM = "-Djava.util.concurrent.ForkJoinPool.common.parallelism=2"
 
-    val MAPPER = ObjectMapper().registerModule(KotlinModule())
+    val MAPPER = ObjectMapper().registerModule(KotlinModule.Builder().build())
 
     @JvmStatic
     fun main(args: Array<String>) {

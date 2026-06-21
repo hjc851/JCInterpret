@@ -115,7 +115,7 @@ object SPPlagiariseWrapperApplication {
     }
 }
 
-val mapper = ObjectMapper().registerModule(KotlinModule())
+val mapper = ObjectMapper().registerModule(KotlinModule.Builder().build())
 
 class ConfigDocument (
     val input: String,

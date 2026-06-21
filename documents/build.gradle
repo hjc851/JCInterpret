@@ -13,9 +13,9 @@ repositories {
 dependencies {
     implementation "org.jetbrains.kotlin:kotlin-stdlib"
 
-    implementation group: 'com.fasterxml.jackson.core', name: 'jackson-core', version: '2.9.6'
-    implementation group: 'com.fasterxml.jackson.core', name: 'jackson-databind', version: '2.9.6'
-    implementation group: 'com.fasterxml.jackson.module', name: 'jackson-module-kotlin', version: '2.9.6'
+    implementation "com.fasterxml.jackson.core:jackson-core:2.21.1"
+    implementation "com.fasterxml.jackson.core:jackson-databind:2.21.1"
+    implementation "com.fasterxml.jackson.module:jackson-module-kotlin:2.21.1"
 
     implementation group: 'com.caucho', name: 'hessian', version: '4.0.63'
 

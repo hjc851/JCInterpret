@@ -36,15 +36,15 @@ class SignatureParser(val str: String) {
     fun parseTypeSignature(): TypeSignature {
         return when (peek()) {
             in arrayOf(
-                'Z',
-                'B',
-                'C',
-                'S',
-                'I',
-                'J',
-                'F',
-                'D',
-                'V'
+                'Z', 'z',
+                'B', 'b',
+                'C', 'c',
+                'S', 's',
+                'I', 'i',
+                'J', 'j',
+                'F', 'f',
+                'D', 'd',
+                'V', 'v'
             ) -> parsePrimitiveTypeSignature()
 
             else -> parseReferenceTypeSignature()

@@ -16,7 +16,7 @@ import kotlin.reflect.full.cast
 object DocumentUtils {
 
     val jsonMapper = ObjectMapper().apply {
-        registerModule(KotlinModule())
+        registerModule(KotlinModule.Builder().build())
         configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
     }
 
@@ -25,7 +25,7 @@ object DocumentUtils {
     }
 
     fun <T: Any> writeJson(path: Path, document: T) {
-        jsonMapper.writeValue(path.toFile(), document)
+        jsonMapper.writerWithDefaultPrettyPrinter().writeValue(path.toFile(), document)
     }
 
     fun <T: Serializable> readObject(path: Path, type: KClass<T>): T {

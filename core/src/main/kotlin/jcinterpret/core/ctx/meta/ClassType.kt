@@ -17,7 +17,14 @@ class ClassType(
         return staticFields[name]!!
     }
 
-    fun resolveStaticMethod(sig: MethodSignature): Method = tryResolveStaticMethod(sig)!!
+    fun resolveStaticMethod(sig: MethodSignature): Method {
+        try {
+            return tryResolveStaticMethod(sig)!!
+        } catch (e: Exception) {
+            throw e
+        }
+    }
+
     fun tryResolveStaticMethod(sig: MethodSignature): Method? {
         return staticMethods[sig.toString()]
     }

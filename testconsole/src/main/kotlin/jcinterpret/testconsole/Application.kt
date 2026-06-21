@@ -117,7 +117,7 @@ fun main(args: Array<String>) {
         return@map project to traces
     }.toMap()
 
-    val count = et.values.sumBy { it.size }
+    val count = et.values.sumOf { it.size }
 
     println("Generated ${count} execution trace(s)")
 
