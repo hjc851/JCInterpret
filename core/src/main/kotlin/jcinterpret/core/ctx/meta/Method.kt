@@ -1,9 +1,9 @@
 package jcinterpret.core.ctx.meta
 
-import jcinterpret.core.control.UnsupportedLanguageFeature
 import jcinterpret.core.ctx.ExecutionContext
 import jcinterpret.core.ctx.frame.ExecutionFrame
 import jcinterpret.core.ctx.frame.MethodBoundExecutionFrame
+import jcinterpret.core.ctx.frame.bytecode.BytecodeExecutionFrame
 import jcinterpret.core.ctx.frame.interpreted.Construction
 import jcinterpret.core.ctx.frame.interpreted.Functions
 import jcinterpret.core.ctx.frame.interpreted.InterpretedExecutionFrame
@@ -13,6 +13,7 @@ import jcinterpret.core.descriptors.MethodBindingMethodDescriptor
 import jcinterpret.core.descriptors.MethodDescriptor
 import jcinterpret.core.memory.heap.FunctionObject
 import jcinterpret.core.memory.stack.ReferenceValue
+import jcinterpret.core.memory.stack.StackType
 import jcinterpret.core.memory.stack.StackValue
 import jcinterpret.core.trace.TraceRecord
 import jcinterpret.signature.ClassTypeSignature
@@ -76,8 +77,20 @@ class ProjectBytecodeMethod(desc: ClassFileMethodDescriptor): ProvidedMethod(des
         ctx.frames.push(frame(ctx, selfRef, params))
     }
 
-    fun frame(ctx: ExecutionContext, selfRef: ReferenceValue?, params: Array<StackValue>): ExecutionFrame =
-        throw UnsupportedLanguageFeature("Bytecode is not interpreted: $sig")
+    fun frame(ctx: ExecutionContext, selfRef: ReferenceValue?, params: Array<StackValue>): ExecutionFrame {
+        val desc = desc as ClassFileMethodDescriptor
+        val locals = arrayOfNulls<StackValue>(desc.node.maxLocals)
+
+        var index = 0
+        if (selfRef != null) locals[index++] = selfRef
+
+        for (param in params) {
+            locals[index] = param
+            index += if (param.type == StackType.LONG || param.type == StackType.DOUBLE) 2 else 1
+        }
+
+        return BytecodeExecutionFrame(sig, desc, locals)
+    }
 }
 
 class InterpretedMethod(desc: MethodDescriptor, val decl: MethodDeclaration): ProvidedMethod(desc) {

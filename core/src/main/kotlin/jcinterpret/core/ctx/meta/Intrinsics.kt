@@ -1,14 +1,14 @@
 package jcinterpret.core.ctx.meta
 
+import jcinterpret.core.control.JavaFault
 import jcinterpret.core.ctx.ExecutionContext
 import jcinterpret.core.ctx.Operators
 import jcinterpret.core.descriptors.MethodBindingMethodDescriptor
 import jcinterpret.core.descriptors.MethodDescriptor
 import jcinterpret.core.descriptors.PrimitiveTypeDescriptor
-import jcinterpret.core.memory.heap.BoxedStackValueObject
-import jcinterpret.core.memory.heap.ConcreteObject
-import jcinterpret.core.memory.heap.SymbolicArray
+import jcinterpret.core.memory.heap.*
 import jcinterpret.core.memory.stack.*
+import jcinterpret.core.trace.TraceRecord
 import jcinterpret.signature.*
 
 /** Library methods, and methods without a body, that the language itself relies on. */
@@ -43,6 +43,19 @@ object Intrinsics {
         val name = sig.methodSignature.name
 
         boxing[sig.toString()]?.let { return it }
+        strings[sig.toString()]?.let { return recorded(sig, it) }
+
+        val isLibrary = !ctx.sourceLibrary.isDeclared(sig.declaringClassSignature) && !ctx.bytecodeLibrary.isDeclared(sig.declaringClassSignature)
+        if (isLibrary && sig.methodSignature.toString() == "iterator()Ljava/util/Iterator;") return recorded(sig, ::iterator)
+        if (sig.declaringClassSignature == ITERATOR) when (sig.methodSignature.toString()) {
+            "hasNext()Z" -> return recorded(sig, ::hasNext)
+            "next()Ljava/lang/Object;" -> return recorded(sig, ::next)
+        }
+
+        if (sig.declaringClassSignature == ENUM && name == "valueOf") return { c, _, params ->
+            val type = (c.heapArea.peek(params[0] as ReferenceValue) as? ClassObject)?.value as? ClassTypeSignature
+            push(c, type?.takeIf { c.classArea.isClassLoaded(it) }?.let { constantNamed(c, it, params[1]) })
+        }
 
         if (sig.declaringClassSignature == ENUM) return when (name) {
             "name", "toString" -> { c, self, _ -> push(c, enumName(c, self!!)) }
@@ -68,8 +81,7 @@ object Intrinsics {
                     push(c, array.ref())
                 }
                 "valueOf" -> { c, _, params ->
-                    val wanted = params.single()
-                    push(c, enumConstants(c, sig.declaringClassSignature).firstOrNull { enumName(c, it) == wanted })
+                    push(c, constantNamed(c, sig.declaringClassSignature, params.single()))
                 }
                 else -> null
             }
@@ -85,6 +97,117 @@ object Intrinsics {
         val copy = SymbolicArray(ctx.heapArea.nextId(), array.type as ArrayTypeSignature, array.storage.toMutableMap(), array.size, array.zeroed, array.elementSizes)
         ctx.heapArea.storage[copy.id] = copy
         return copy.ref()
+    }
+
+    private fun constantNamed(ctx: ExecutionContext, type: ClassTypeSignature, name: StackValue): StackReference? {
+        val wanted = text(ctx, name) ?: return null
+        return enumConstants(ctx, type).firstOrNull { text(ctx, enumName(ctx, it)) == wanted }
+            ?: throw JavaFault("java/lang/IllegalArgumentException")
+    }
+
+    //
+    //  Strings
+    //
+
+    /** The text of a string, if it is known. */
+    private fun text(ctx: ExecutionContext, value: StackValue?): String? =
+        (value as? ReferenceValue)?.takeIf { !ctx.heapArea.isNull(it) }
+            ?.let { ctx.heapArea.peek(it) as? BoxedStringObject }
+            ?.let { it.value as? ConcreteStringValue }?.value
+
+    /** Records the call as a library call, even though its result is known. */
+    private fun recorded(sig: QualifiedMethodSignature, body: Intrinsic): Intrinsic = { ctx, self, params ->
+        val frame = ctx.currentFrame
+        val known = body(ctx, self, params)
+        // Otherwise a method of the program was called instead, whose result is not known yet
+        if (known && ctx.currentFrame === frame) ctx.records.add(
+            if (self != null) TraceRecord.InstanceLibraryMethodCall(sig, self, params, frame.peek())
+            else TraceRecord.StaticLibraryMethodCall(sig, params, frame.peek())
+        )
+        known
+    }
+
+    private val TO_STRING = SignatureParser("toString()Ljava/lang/String;").parseMethodSignature()
+
+    /** Those that compilers use to implement switches on strings, and concatenation. */
+    private val strings: Map<String, Intrinsic> = mapOf(
+        "${STRING}hashCode()I" to { ctx, self, _ -> push(ctx, text(ctx, self)?.let { StackInt(it.hashCode()) }) },
+
+        "${STRING}equals(Ljava/lang/Object;)Z" to { ctx, self, params ->
+            val l = text(ctx, self)
+            val r = text(ctx, params.single())
+            push(ctx, if (l != null && r != null) StackBoolean(l == r) else null)
+        },
+
+        "${STRING}valueOf(Ljava/lang/Object;)Ljava/lang/String;" to { ctx, _, params ->
+            val ref = params.single() as ReferenceValue
+            val obj = if (ctx.heapArea.isNull(ref)) null else ctx.heapArea.peek(ref)
+            val toString = obj?.takeIf { ctx.classArea.isClassLoaded(it.lookupType) && !ctx.heapArea.mayBeNull(ref) }
+                ?.let { ctx.classArea.getClass(it.lookupType).tryResolveVirtualMethod(TO_STRING) }
+
+            when {
+                obj is BoxedStringObject -> push(ctx, ref)
+                toString?.isProvided == true -> { toString.invoke(ctx, ref, emptyArray()); true }
+                obj != null && enumName(ctx, ref) != null -> push(ctx, enumName(ctx, ref))
+                obj == null || obj is BoxedStackValueObject ->
+                    push(ctx, ctx.heapArea.allocateSymbolicString(ctx, Operators.stringValue(ctx, ref)).ref())
+                else -> false
+            }
+        }
+    )
+
+    //
+    //  Iteration
+    //
+
+    private val ITERATOR = ClassTypeSignature("java/util/Iterator")
+    private const val ELEMENTS = "\$elements"
+    private const val INDEX = "\$index"
+
+    private val ADDERS = setOf("add", "addFirst", "addLast", "addElement", "offer", "offerFirst", "offerLast", "push")
+
+    /** What the program has been seen to add to a collection. */
+    fun elementsOf(ctx: ExecutionContext, collection: ReferenceValue): List<StackValue> =
+        ctx.records.filterIsInstance<TraceRecord.InstanceLibraryMethodCall>()
+            .filter { it.scope == collection && it.method.methodSignature.name in ADDERS }
+            .mapNotNull { it.params.lastOrNull() }
+
+    private fun iterator(ctx: ExecutionContext, self: ReferenceValue?, params: Array<StackValue>): Boolean {
+        val elements = elementsOf(ctx, self!!)
+        if (elements.isEmpty()) return false
+
+        val array = ctx.heapArea.allocateArray(ClassTypeSignature.OBJECT.boxToArray(1), StackInt(elements.size))
+        elements.forEachIndexed { i, element -> array.put(StackInt(i), element) }
+
+        val iterator = ctx.heapArea.allocateObject(ctx, ITERATOR) as ConcreteObject
+        iterator.store(ITERATOR, ELEMENTS, array.type, array.ref(), ctx)
+        iterator.store(ITERATOR, INDEX, PrimitiveTypeSignature.INT, StackInt(0), ctx)
+        return push(ctx, iterator.ref())
+    }
+
+    private class Position(val iterator: ConcreteObject, val elements: SymbolicArray, val index: StackInt) {
+        val hasNext get() = index.value < (elements.size as StackInt).value
+    }
+
+    private fun position(ctx: ExecutionContext, ref: ReferenceValue?): Position? {
+        val iterator = ctx.heapArea.peek(ref!!) as? ConcreteObject ?: return null
+        if (!iterator.has(ITERATOR, ELEMENTS)) return null
+
+        val elements = iterator.load(ITERATOR, ELEMENTS, ClassTypeSignature.OBJECT.boxToArray(1), ctx) as ReferenceValue
+        val index = iterator.load(ITERATOR, INDEX, PrimitiveTypeSignature.INT, ctx) as StackInt
+        return Position(iterator, ctx.heapArea.peek(elements) as SymbolicArray, index)
+    }
+
+    private fun hasNext(ctx: ExecutionContext, self: ReferenceValue?, params: Array<StackValue>): Boolean =
+        push(ctx, position(ctx, self)?.let { StackBoolean(it.hasNext) })
+
+    private fun next(ctx: ExecutionContext, self: ReferenceValue?, params: Array<StackValue>): Boolean {
+        val position = position(ctx, self) ?: return false
+        if (!position.hasNext) throw JavaFault("java/util/NoSuchElementException")
+
+        val element = position.elements.get(position.index, ctx)
+        position.iterator.store(ITERATOR, INDEX, PrimitiveTypeSignature.INT, StackInt(position.index.value + 1), ctx)
+        return push(ctx, element)
     }
 
     private fun push(ctx: ExecutionContext, value: StackValue?): Boolean {

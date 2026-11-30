@@ -561,10 +561,7 @@ class foreach_start(val node: EnhancedForStatement, val labels: Set<String>): In
 
         // A collection holds what the program is seen to add to it
         frame.pop()
-        val added = ctx.records.filterIsInstance<TraceRecord.InstanceLibraryMethodCall>()
-            .filter { it.scope == ref && it.method.methodSignature.name in ADDERS }
-            .mapNotNull { it.params.lastOrNull() }
-
+        val added = Intrinsics.elementsOf(ctx, ref)
         frame.run(if (added.isEmpty()) foreach_unknown(node, labels, ref, 0) else foreach_known(node, labels, added))
     }
 
@@ -572,8 +569,6 @@ class foreach_start(val node: EnhancedForStatement, val labels: Set<String>): In
         val ITERATOR = SignatureParser("Ljava/lang/Iterable;iterator()Ljava/util/Iterator;").parseQualifiedMethodSignature()
         val HAS_NEXT = SignatureParser("Ljava/util/Iterator;hasNext()Z").parseQualifiedMethodSignature()
         val NEXT = SignatureParser("Ljava/util/Iterator;next()Ljava/lang/Object;").parseQualifiedMethodSignature()
-
-        private val ADDERS = setOf("add", "addFirst", "addLast", "addElement", "offer", "offerFirst", "offerLast", "push", "put")
     }
 }
 

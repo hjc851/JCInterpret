@@ -1,6 +1,7 @@
 package jcinterpret.core.ctx
 
 import jcinterpret.core.ctx.frame.ExecutionFrame
+import jcinterpret.core.ctx.frame.bytecode.BytecodeExecutionFrame
 import jcinterpret.core.ctx.frame.interpreted.*
 import jcinterpret.core.ctx.frame.synthetic.SyntheticExecutionFrame
 import jcinterpret.core.ctx.frame.synthetic.SyntheticInstruction
@@ -170,6 +171,8 @@ object ExecutionContextCloner {
                     oldFrame.control.clone() as Stack<ControlScope>
                 )
             }
+
+            is BytecodeExecutionFrame -> oldFrame.copy()
 
             else -> throw IllegalArgumentException("Unknown oldFrame ${oldFrame.javaClass}")
         }

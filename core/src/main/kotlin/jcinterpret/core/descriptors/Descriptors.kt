@@ -80,6 +80,7 @@ abstract class MethodDescriptor: Descriptor {
     abstract val isStatic: Boolean
     abstract val isAbstract: Boolean
     abstract val isVararg: Boolean
+    open val isPrivate: Boolean get() = false
 
     override fun toString(): String {
         return qualifiedSignature.toString()

@@ -4,17 +4,20 @@ import jcinterpret.core.ExecutionConfig
 import jcinterpret.core.JavaConcolicInterpreterFactory
 import jcinterpret.core.JavaConcolicInterpreterFactory.ExecutionMode
 import jcinterpret.core.bytecode.BytecodeLibrary
+import jcinterpret.core.bytecode.BytecodeLibraryFactory
 import jcinterpret.core.descriptors.DescriptorLibraryFactory
 import jcinterpret.core.descriptors.qualifiedSignature
 import jcinterpret.core.source.SourceLibraryFactory
 import jcinterpret.core.trace.ExecutionTrace
 import jcinterpret.parser.Jdk
 import jcinterpret.parser.Parser
+import jcinterpret.signature.ClassTypeSignature
 import org.eclipse.jdt.core.dom.ASTVisitor
 import org.eclipse.jdt.core.dom.CompilationUnit
 import org.eclipse.jdt.core.dom.MethodDeclaration
 import org.eclipse.jdt.core.dom.TypeDeclaration
 import java.nio.file.Files
+import java.nio.file.Path
 
 /**
  * Interprets a single-file program. The entry point is the static method [entryName] of the class
@@ -64,5 +67,27 @@ object InterpreterHarness {
         })
         return found.singleOrNull()
             ?: throw InvalidTestProgram("Expected one method $className.$entryName, found ${found.size}")
+    }
+
+    /** Interprets the class files in a directory. */
+    fun runBytecode(
+        className: String,
+        directory: Path,
+        entryName: String = "main",
+        config: ExecutionConfig = ExecutionConfig()
+    ): List<ExecutionTrace> {
+        val bytecode = BytecodeLibraryFactory.build(directory)
+        val entry = bytecode.getDeclaration(ClassTypeSignature(className))!!.methods.values
+            .singleOrNull { it.signature.name == entryName }
+            ?: throw InvalidTestProgram("Expected one method $className.$entryName")
+
+        return JavaConcolicInterpreterFactory.build(
+            ExecutionMode.PROJECT_BYTECODE,
+            entry.qualifiedSignature,
+            DescriptorLibraryFactory.build(emptyList(), emptyList(), bytecode = bytecode),
+            SourceLibraryFactory.build(emptyList()),
+            bytecode,
+            config
+        ).execute()
     }
 }

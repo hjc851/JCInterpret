@@ -58,6 +58,8 @@ class ClassFileMethodDescriptor (
     override val isAbstract get() = node.access and Opcodes.ACC_ABSTRACT != 0
     override val isVararg get() = node.access and Opcodes.ACC_VARARGS != 0
 
+    override val isPrivate get() = node.access and Opcodes.ACC_PRIVATE != 0
+
     /** False for abstract and native methods, and those of classes read without code. */
     val hasCode get() = node.instructions.size() > 0
 }
