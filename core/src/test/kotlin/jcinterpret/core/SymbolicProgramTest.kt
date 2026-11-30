@@ -88,4 +88,32 @@ class SymbolicProgramTest {
         one("finally after fork", "int k = 0; try { if (n > 2) k = 1; } finally { k += 10; } r = k;"),
         one("return in try", "r = f(n);", members = "static int g; static int f(int x) { try { if (x > 2) return 1; } finally { g = 5; } return 2; }")
     )
+
+    private val doubles = listOf(-1.5, 0.0, 1.0, 2.5, Double.NaN, Double.POSITIVE_INFINITY).map { listOf<Any?>(it) }
+    private val floats = listOf(-1.5f, 0f, 1f, 2.5f, Float.NaN).map { listOf<Any?>(it) }
+    private val longs = listOf(-1L, 0L, 1L, Long.MAX_VALUE, Long.MIN_VALUE).map { listOf<Any?>(it) }
+
+    private fun number(name: String, type: String, body: String) = when (type) {
+        "double" -> Programs.symbolic("$name, $type", source(type, body), listOf(Double::class.javaPrimitiveType!!), doubles)
+        "float" -> Programs.symbolic("$name, $type", source(type, body), listOf(Float::class.javaPrimitiveType!!), floats)
+        else -> Programs.symbolic("$name, $type", source(type, body), listOf(Long::class.javaPrimitiveType!!), longs)
+    }
+
+    private fun source(type: String, body: String) = "public class T { static int r; public static void main($type x) { $body } }"
+
+    // A comparison and its opposite are both false of NaN
+    @TestFactory
+    fun comparisons() = listOf("double", "float", "long").flatMap { type ->
+        listOf("<", "<=", ">", ">=", "==", "!=").flatMap { op ->
+            listOf(
+                number("if $op", type, "if (x $op 1) r = 1; else r = 2;"),
+                number("not $op", type, "if (!(x $op 1)) r = 1; else r = 2;"),
+                number("while $op", type, "int n = 0; while (x $op 1 && n < 2) n++; r = n;")
+            )
+        } + listOf(
+            number("less then at least", type, "if (x < 1) r = 1; else if (x >= 1) r = 2; else r = 3;"),
+            number("greater then at most", type, "if (x > 1) r = 1; else if (x <= 1) r = 2; else r = 3;"),
+            number("converted", type, "if ((int) x > 1) r = 1; else r = 2;")
+        )
+    }
 }
