@@ -40,6 +40,8 @@ object Programs {
 
         val traces = run()
         assertEquals(1, traces.size, "number of paths")
+        // Being cut short can go unnoticed, if what is left out makes no difference to the result
+        assertEquals(emptyList<TraceRecord>(), traces.single().records.filter { it is TraceRecord.Truncated })
         assertEquals(expected, results(expected, PathEvaluator(traces.single(), arguments, concreteOnly = true).outcome(CLASS)))
     }, ExecutionConfig())
 
