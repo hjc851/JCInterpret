@@ -15,7 +15,7 @@ import jcinterpret.signature.ClassTypeSignature
 import org.eclipse.jdt.core.dom.ASTVisitor
 import org.eclipse.jdt.core.dom.CompilationUnit
 import org.eclipse.jdt.core.dom.MethodDeclaration
-import org.eclipse.jdt.core.dom.TypeDeclaration
+import org.eclipse.jdt.core.dom.AbstractTypeDeclaration
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -60,8 +60,8 @@ object InterpreterHarness {
         val found = mutableListOf<MethodDeclaration>()
         for (unit in units) unit.accept(object : ASTVisitor() {
             override fun visit(node: MethodDeclaration): Boolean {
-                val owner = node.parent as? TypeDeclaration
-                if (owner?.name?.identifier == className && node.name.identifier == entryName) found.add(node)
+                val owner = node.parent as? AbstractTypeDeclaration
+                if (owner?.resolveBinding()?.name == className && node.name.identifier == entryName) found.add(node)
                 return true
             }
         })

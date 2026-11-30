@@ -35,7 +35,7 @@ class SourceLibrary (
         fun functionId(node: Expression): String {
             val unit = node.root as CompilationUnit
             val type = unit.types().firstOrNull() as? AbstractTypeDeclaration
-            return "${unit.`package`?.name ?: ""}.${type?.name}:${node.startPosition}"
+            return "${type?.resolveBinding()?.binaryName}:${node.startPosition}"
         }
     }
 }

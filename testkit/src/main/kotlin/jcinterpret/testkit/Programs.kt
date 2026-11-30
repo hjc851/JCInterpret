@@ -23,18 +23,18 @@ object Programs {
     /** Leaves out fields that are not results, such as final ones. */
     private fun results(expected: Outcome, actual: Outcome) = actual.copy(fields = actual.fields.filterKeys { it in expected.fields })
 
-    private fun inBothEngines(name: String, source: String, fixedBy: Phase?, check: (JvmOracle, () -> List<ExecutionTrace>) -> Unit, config: ExecutionConfig) =
+    private fun inBothEngines(name: String, source: String, fixedBy: Phase?, release: Int, check: (JvmOracle, () -> List<ExecutionTrace>) -> Unit, config: ExecutionConfig) =
         dynamicContainer(name, listOf(
             dynamicTest("$name, source", fixedBy) {
-                JvmOracle(CLASS, source).use { jvm -> check(jvm) { InterpreterHarness.run(CLASS, source, config = config) } }
+                JvmOracle(CLASS, source, release).use { jvm -> check(jvm) { InterpreterHarness.run(CLASS, source, config = config) } }
             },
             dynamicTest("$name, bytecode", fixedBy) {
-                JvmOracle(CLASS, source, RELEASE).use { jvm -> check(jvm) { InterpreterHarness.runBytecode(CLASS, jvm.directory, config = config) } }
+                JvmOracle(CLASS, source, maxOf(release, RELEASE)).use { jvm -> check(jvm) { InterpreterHarness.runBytecode(CLASS, jvm.directory, config = config) } }
             }
         ))
 
     /** A program without symbolic branching: one path, ending in the same state as the JVM. */
-    fun concrete(name: String, source: String, fixedBy: Phase? = null): DynamicNode = inBothEngines(name, source, fixedBy, { jvm, run ->
+    fun concrete(name: String, source: String, fixedBy: Phase? = null, release: Int = 8): DynamicNode = inBothEngines(name, source, fixedBy, release, { jvm, run ->
         val arguments = listOf(emptyArray<String>())
         val expected = jvm.run("main", listOf(Array<String>::class.java), arguments)
 
@@ -54,8 +54,9 @@ object Programs {
         inputs: List<List<Any?>>,
         fixedBy: Phase? = null,
         config: ExecutionConfig = ExecutionConfig(),
-        paths: Int? = null
-    ): DynamicNode = inBothEngines(name, source, fixedBy, { jvm, run ->
+        paths: Int? = null,
+        release: Int = 8
+    ): DynamicNode = inBothEngines(name, source, fixedBy, release, { jvm, run ->
         val expected = inputs.map { jvm.run("main", types, it) }
         val traces = run()
         Assumptions.assumeTrue(traces.size < config.maxPaths, "too many paths to explore all of them")

@@ -15,12 +15,12 @@ object Parser {
      * several threads. Doing so makes it, occasionally, unable to find even `java.lang.Object`.
      */
     @Synchronized
-    fun parse(sources: List<Path>, libraries: List<Path>, sourceDirectories: List<Path>, jdk: Jdk = Jdk.running): List<CompilationUnit> {
-        val parser = ASTParser.newParser(AST.JLS10)
+    fun parse(sources: List<Path>, libraries: List<Path>, sourceDirectories: List<Path>, jdk: Jdk = Jdk.running, level: String = jdk.languageLevel): List<CompilationUnit> {
+        val parser = ASTParser.newParser(AST.getJLSLatest())
         parser.setCompilerOptions(mutableMapOf(
-            JavaCore.COMPILER_SOURCE to "1.8",
-            JavaCore.COMPILER_COMPLIANCE to "1.8",
-            JavaCore.COMPILER_CODEGEN_TARGET_PLATFORM to "1.8"
+            JavaCore.COMPILER_SOURCE to level,
+            JavaCore.COMPILER_COMPLIANCE to level,
+            JavaCore.COMPILER_CODEGEN_TARGET_PLATFORM to level
         ))
         parser.setKind(ASTParser.K_COMPILATION_UNIT)
         parser.setResolveBindings(true)

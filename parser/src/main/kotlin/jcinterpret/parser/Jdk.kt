@@ -1,5 +1,6 @@
 package jcinterpret.parser
 
+import org.eclipse.jdt.core.JavaCore
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -16,6 +17,16 @@ class Jdk private constructor(
     /** Class path entries giving JDT the whole class library. */
     val parserClasspath: List<Path>
         get() = modularHome?.let { listOf(it.resolve("lib/jrt-fs.jar")) } ?: archives
+
+    /** The newest version of the language that both this JDK and the parser know, as JDT writes it. */
+    val languageLevel: String
+        get() {
+            if (modularHome == null) return JavaCore.VERSION_1_8
+            val release = modularHome.resolve("release").takeIf { Files.isRegularFile(it) }?.let { Files.readString(it) }
+            val version = release?.let { Regex("JAVA_VERSION=\"(\\d+)").find(it) }?.groupValues?.get(1)?.toInt()
+                ?: Runtime.version().feature()
+            return minOf(version, JavaCore.latestSupportedJavaVersion().toInt()).toString()
+        }
 
     override fun toString() = "Jdk(${modularHome ?: archives})"
 

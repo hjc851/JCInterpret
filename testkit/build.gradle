@@ -9,7 +9,7 @@ dependencies {
     api project(':core')
     api project(':signatures')
     implementation project(':parser')
-    implementation "org.eclipse.jdt:org.eclipse.jdt.core:3.15.+"
+    implementation 'org.eclipse.jdt:org.eclipse.jdt.core:3.47.0'
 
     api 'org.junit.jupiter:junit-jupiter:5.11.4'
 }

@@ -136,17 +136,6 @@ class BytecodeTest {
         program("StringBuilder concatenation is opaque but harmless", "String s = \"a\" + a.length; r = 1;", release = 8)
     )
 
-    @TestFactory
-    fun `unsupported linkage is reported`() = listOf(
-        dynamicTest("pattern switch") {
-            val source = "public class T { static int r; public static void main(String[] a) { Object o = 5; r = switch (o) { case Integer i -> 1; default -> 2; }; } }"
-            JvmOracle("T", source, 21).use { jvm ->
-                val e = assertThrows(jcinterpret.core.control.UnsupportedLanguageFeature::class.java) { InterpreterHarness.runBytecode("T", jvm.directory) }
-                assertTrue(e.msg.contains("typeSwitch"), e.msg)
-            }
-        }
-    )
-
     private fun run(source: String, config: ExecutionConfig = ExecutionConfig()) =
         JvmOracle("T", source, 21).use { InterpreterHarness.runBytecode("T", it.directory, config = config) }
 

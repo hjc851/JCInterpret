@@ -8,6 +8,6 @@ dependencies {
 
     implementation project(':signatures')
 
-    implementation group: 'org.eclipse.jdt', name: 'org.eclipse.jdt.core', version: '3.15.+'
+    implementation 'org.eclipse.jdt:org.eclipse.jdt.core:3.47.0'
     
 }

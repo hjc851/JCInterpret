@@ -94,6 +94,27 @@ class AllocateSymbolic(val type: TypeSignature, val mayBeNull: Boolean = true): 
     }
 }
 
+/** Creates an object, leaving a reference to call its constructor with and one to keep. */
+class AllocateObject(val type: ClassTypeSignature): SyntheticInstruction() {
+    override fun execute(ctx: ExecutionContext, frame: SyntheticExecutionFrame) {
+        validateSignatures(ctx, type)
+        ctx.classArea.requireInitialised(type)
+
+        val ref = ctx.heapArea.allocateObject(ctx, type).ref()
+        frame.push(ref)
+        frame.push(ref)
+    }
+}
+
+class InvokeSpecial(val sig: QualifiedMethodSignature): SyntheticInstruction() {
+    override fun execute(ctx: ExecutionContext, frame: SyntheticExecutionFrame) {
+        validateSignatures(ctx, sig)
+        val method = ctx.classArea.getClass(sig.declaringClassSignature).resolveSpecialMethod(sig.methodSignature)
+        val parameters = frame.pop(sig.methodSignature.typeSignature.argumentTypes.size).reversedArray()
+        method.invoke(ctx, frame.pop() as StackReference, parameters)
+    }
+}
+
 class AllocateClassType(val sig: ClassTypeSignature) : SyntheticInstruction() {
     override fun execute(ctx: ExecutionContext, frame: SyntheticExecutionFrame) {
         val desc = ctx.descriptorLibrary.getDescriptor(sig)

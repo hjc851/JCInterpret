@@ -5,10 +5,12 @@ import kotlin.streams.toList
 
 object EntryPointFinder {
 
-    fun find(compilationUnits: List<CompilationUnit>, advice: List<String>): List<EntryPoint> {
+    /** From Java 25, as given by [languageLevel], `main` need be neither public, static nor have a parameter. */
+    fun find(compilationUnits: List<CompilationUnit>, advice: List<String>, languageLevel: String = "1.8"): List<EntryPoint> {
+        val isLenient = (languageLevel.toIntOrNull() ?: 8) >= 25
         val entries = compilationUnits.parallelStream()
             .flatMap { cu ->
-                val visitor = EntryPointVisitor(advice)
+                val visitor = EntryPointVisitor(advice, isLenient)
                 cu.accept(visitor)
                 return@flatMap visitor.entryPoints.stream()
             }
@@ -70,7 +72,7 @@ class EntryPointVisitor_AllMethods() : ASTVisitor() {
 }
 
 
-class EntryPointVisitor(val advice: List<String>) : ASTVisitor() {
+class EntryPointVisitor(val advice: List<String>, private val isLenient: Boolean = false) : ASTVisitor() {
     private val _entryPoints = mutableListOf<EntryPoint>()
     val entryPoints: List<EntryPoint> get() = _entryPoints
 
@@ -92,7 +94,29 @@ class EntryPointVisitor(val advice: List<String>) : ASTVisitor() {
 //        return true
 //    }
 
-    private fun MethodDeclaration.isMain(): Boolean {
+    private fun MethodDeclaration.isMain(): Boolean = isTraditionalMain() || (isLenient && isLaunchable())
+
+    private fun MethodDeclaration.isLaunchable(): Boolean {
+        val binding = resolveBinding()
+        if (body == null || binding.name != "main" || binding.returnType.name != "void" || Modifier.isPrivate(modifiers)) return false
+
+        val owner = binding.declaringClass
+        if (owner.isAnonymous || owner.isLocal) return false
+
+        val parameters = binding.parameterTypes
+        val takesArguments = parameters.size == 1 && parameters[0].isArray && parameters[0].componentType.qualifiedName == "java.lang.String"
+        if (parameters.isNotEmpty() && !takesArguments) return false
+
+        // The launcher prefers the one taking arguments
+        val others = owner.declaredMethods.filter { it.name == "main" && it.key != binding.key && !Modifier.isPrivate(it.modifiers) }
+        if (parameters.isEmpty() && others.any { it.parameterTypes.size == 1 && it.parameterTypes[0].isArray }) return false
+
+        val hasConstructor = owner.declaredMethods.any { it.isConstructor && it.parameterTypes.isEmpty() && !Modifier.isPrivate(it.modifiers) }
+        val isInner = owner.isMember && !Modifier.isStatic(owner.modifiers)
+        return Modifier.isStatic(modifiers) || (!isInner && hasConstructor && !Modifier.isAbstract(owner.modifiers))
+    }
+
+    private fun MethodDeclaration.isTraditionalMain(): Boolean {
         val binding = this.resolveBinding()
 
         if (body == null)

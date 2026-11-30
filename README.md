@@ -17,6 +17,7 @@ symbolic values. The recorded traces are turned into graphs, by which programs c
   "globalLibraries": ["lib/some.jar"],
   "maxLoopExecutions": 3,
   "jdkHome": "/path/to/jdk8",
+  "languageLevel": "1.8",
   "mode": "source"
 }
 ```
@@ -54,7 +55,9 @@ loaded throws a `RetryFault` before taking operands, and is executed again after
 - A collection is taken to hold what the program is seen to add to it. Otherwise its contents are symbolic.
 - Threads, `monitorenter` and assertions have no effect.
 - Loops, recursion, instructions and paths are limited. Paths cut short contain a `Truncated` record.
-- Source is limited to Java 8. Bytecode of any version can be executed, except for pattern switches.
+- Source up to Java 25 is supported, other than preview features. The language level is that of `jdkHome`,
+  unless `languageLevel` says otherwise. From Java 25, instance `main` methods are entry points.
+- `module-info.java` is parsed, but modules do not restrict what can be accessed.
 - `new` of an anonymous class with an explicit outer instance is not supported in source.
 
 ## Tests

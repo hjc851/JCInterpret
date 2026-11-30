@@ -74,6 +74,15 @@ object Construction {
         return frame
     }
 
+    private fun recordFields(type: ITypeBinding): List<IVariableBinding> =
+        type.typeDeclaration.declaredFields.filter { !Modifier.isStatic(it.modifiers) }
+
+    /** The types of the components of a record, with type arguments, and the methods to access them. */
+    fun recordComponents(type: ITypeBinding): List<Pair<ITypeBinding, IMethodBinding>> =
+        type.declaredFields.filter { !Modifier.isStatic(it.modifiers) }.map { field ->
+            field.type to type.declaredMethods.first { it.name == field.name && it.parameterTypes.isEmpty() }
+        }
+
     private fun enumConstant(type: ClassTypeSignature, constant: EnumConstantDeclaration, ordinal: Int): List<InterpretedInstruction> {
         val binding = constant.resolveConstructorBinding()
         val body = constant.anonymousClassDeclaration?.resolveBinding()
@@ -110,14 +119,29 @@ object Construction {
         frame.declare(ctx, "this", sig.declaringClassSignature, self)
         if (decl != null) frame.declareParameters(ctx, decl.parameters(), params)
 
+        // The components of a record are parameters of its canonical constructor, even if those are not written
+        val components = if (type.isRecord && (decl == null || decl.isCompactConstructor)) recordFields(type) else emptyList()
+        components.forEachIndexed { i, field -> frame.declare(ctx, field.name, typeOf(field.type), Operators.convert(ctx, params[i], typeOf(field.type))) }
+        val assign = components.flatMap {
+            listOf(get(Place.Local("this", sig.declaringClassSignature)), get(Place.Local(it.name, typeOf(it.type))), put(Place.Member(sig.declaringClassSignature, it.name, typeOf(it.type))), pop)
+        }
+
         val statements: List<Statement> = decl?.body?.statements()?.map { it as Statement } ?: emptyList()
         val body = statements.map { decode_stmt(it) }
-        val first = statements.firstOrNull()
+        // Other statements may come first, as long as they do not use the object
+        val call = statements.indexOfFirst { it is ConstructorInvocation || it is SuperConstructorInvocation }
 
-        frame.run(when (first) {
+        // A compact constructor may return early, after which the components are still assigned
+        val whole = if (assign.isEmpty() || decl == null) body + assign
+        else listOf(perform("compact constructor") { _, f ->
+            f.control.push(FinallyScope(f, perform("assign components") { _, g -> g.run(assign) }))
+            f.run(body + scope_pop + assign)
+        })
+
+        frame.run(when (statements.getOrNull(call)) {
             is ConstructorInvocation -> body
-            is SuperConstructorInvocation -> listOf(body.first(), initialise(type)) + body.drop(1)
-            else -> superConstructor(type) + initialise(type) + body
+            is SuperConstructorInvocation -> body.take(call + 1) + initialise(type) + body.drop(call + 1)
+            else -> superConstructor(type) + initialise(type) + whole
         })
         return frame
     }
@@ -153,7 +177,7 @@ object Construction {
     /** The superclass constructor that is called if a constructor does not say. */
     private fun superConstructor(type: ITypeBinding): List<InterpretedInstruction> {
         val superclass = type.superclass ?: return emptyList()
-        if (type.isEnum || superclass.qualifiedName == "java.lang.Object") return emptyList()
+        if (type.isEnum || type.isRecord || superclass.qualifiedName == "java.lang.Object") return emptyList()
         // That of an enum constant with a body, whose superclass is the enum
         if (superclass.isEnum && type.isAnonymous) return emptyList()
 
@@ -209,7 +233,8 @@ object Construction {
     }
 
     private fun isInner(type: ITypeBinding) =
-        (type.isMember && !Modifier.isStatic(type.modifiers) && !type.isEnum && !type.isInterface) || type.isLocal || type.isAnonymous
+        (type.isMember && !Modifier.isStatic(type.modifiers) && !type.isEnum && !type.isInterface && !type.isRecord) ||
+            (type.isLocal && !type.isEnum && !type.isInterface && !type.isRecord) || type.isAnonymous
 
     private fun isSubtype(type: ITypeBinding, of: ITypeBinding) =
         type.erasure.key == of.erasure.key || type.erasure.isSubTypeCompatible(of.erasure)

@@ -72,7 +72,7 @@ class BytecodeExecutionFrame(
      * exit that can be found, and the path is marked as it might not have done so.
      */
     fun jump(ctx: ExecutionContext, from: AbstractInsnNode, target: LabelNode) {
-        if (isBackward(from, target)) {
+        if (isBackward(from, target) && !BytecodeFunctions.isSwitch(target)) {
             val count = loopCounter.merge(target, 1, Int::plus)!!
             if (count > ctx.config.maxLoopExecutions) {
                 ctx.records.add(TraceRecord.Truncated("Loop limit"))

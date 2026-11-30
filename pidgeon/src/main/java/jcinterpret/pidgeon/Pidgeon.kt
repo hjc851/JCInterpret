@@ -90,6 +90,7 @@ private class Run(private val document: ConfigDocument, private val root: Path) 
     )
 
     private val jdk = document.jdkHome?.let { Jdk.of(root.resolve(it)) } ?: Jdk.running
+    private val level = document.languageLevel ?: jdk.languageLevel
     private val isBytecode = document.mode == "bytecode"
 
     private val projectsRoot = root.resolve(document.projectsRoot)
@@ -150,7 +151,7 @@ private class Run(private val document: ConfigDocument, private val root: Path) 
         val libraries = document.globalLibraries.map { root.resolve(it) } +
             document.projectLibraries?.get(id).orEmpty().map { root.resolve(it) }
 
-        val units = Parser.parse(sources, libraries, FileUtils.listDirectories(path), jdk)
+        val units = Parser.parse(sources, libraries, FileUtils.listDirectories(path), jdk, level)
         val errors = units.flatMap { it.messages.toList() }
             .filter { it.message.contains("Syntax error") || it.message.contains("cannot be resolved") }
 
@@ -167,7 +168,7 @@ private class Run(private val document: ConfigDocument, private val root: Path) 
             DescriptorLibraryFactory.build(units, libraries, jdk, bytecode.takeIf { isBytecode }),
             SourceLibraryFactory.build(units),
             bytecode,
-            EntryPointFinder.find(units, document.entryPoints?.get(id)?.toList() ?: emptyList())
+            EntryPointFinder.find(units, document.entryPoints?.get(id)?.toList() ?: emptyList(), level)
         )
     }
 

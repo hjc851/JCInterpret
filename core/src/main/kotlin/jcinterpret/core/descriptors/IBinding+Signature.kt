@@ -61,7 +61,7 @@ fun ITypeBinding.signature(): TypeSignature {
             return this.erasure.signature()
         }
 
-        this.isClass || this.isInterface || this.isEnum -> {
+        this.isClass || this.isInterface || this.isEnum || this.isRecord -> {
 
             val sig = "L${this.binaryName.replace(".", "/")};"
             return SignatureParser(sig).parseClassTypeSignature()

@@ -22,6 +22,7 @@ sealed class Completion
 class Break(val label: String?): Completion()
 class Continue(val label: String?): Completion()
 class Return(val value: StackValue?): Completion()
+class Yield(val value: StackValue): Completion()
 class Throw(val exception: ReferenceValue): Completion()
 
 /** A statement that can be the target of an abrupt completion, and the state to restore on reaching it. */
@@ -33,6 +34,9 @@ sealed class ControlScope(frame: InterpretedExecutionFrame) {
 
 /** Left by breaking with one of [labels], or with no label if [unlabelled]. */
 class BreakScope(frame: InterpretedExecutionFrame, val labels: Set<String>, val unlabelled: Boolean): ControlScope(frame)
+
+/** A switch expression, the value of which yielding provides. */
+class YieldScope(frame: InterpretedExecutionFrame): ControlScope(frame)
 
 /** The body of a loop, which continuing leaves. */
 class ContinueScope(frame: InterpretedExecutionFrame, val labels: Set<String>): ControlScope(frame)
@@ -91,10 +95,20 @@ class InterpretedExecutionFrame (
         locals.assign(name, value)
     }
 
+    /**
+     * Declares a variable of a pattern. Those are in scope wherever the pattern must have matched, which
+     * can be after the statement it is part of, so they outlive the blocks that they are declared in.
+     */
+    fun declareFlowing(ctx: ExecutionContext, name: String, type: TypeSignature, value: StackValue) {
+        val scope = locals.scopes.first()
+        scope.allocate(name, ctx.descriptorLibrary.getDescriptor(type))
+        scope.find(name)!!.value = value
+    }
+
     fun declareParameters(ctx: ExecutionContext, declarations: List<*>, values: Array<StackValue>) {
         declarations.forEachIndexed { i, declaration ->
             val variable = (declaration as VariableDeclaration).resolveBinding()
-            val type = variable.type.signature()
+            val type = variable.type.erasure.signature()
             declare(ctx, variable.name, type, Operators.convert(ctx, values[i], type))
         }
     }
@@ -125,6 +139,8 @@ class InterpretedExecutionFrame (
                 is ContinueScope -> emptyList<InterpretedInstruction>().takeIf {
                     completion is Continue && (completion.label == null || completion.label in scope.labels)
                 }
+
+                is YieldScope -> (completion as? Yield)?.let { listOf(perform("value") { _, f -> f.push(it.value) }) }
 
                 is FinallyScope -> listOf(scope.finalizer, complete(completion))
 

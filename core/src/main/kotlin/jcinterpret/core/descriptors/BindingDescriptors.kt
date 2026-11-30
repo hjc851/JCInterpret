@@ -26,7 +26,7 @@ class TypeBindingClassTypeDescriptor (
     override val methods: Map<String, MethodDescriptor>
 
     init {
-        if (!(binding.isClass || binding.isInterface || binding.isEnum || binding.isAnonymous))
+        if (!(binding.isClass || binding.isInterface || binding.isEnum || binding.isRecord || binding.isAnonymous))
             throw IllegalArgumentException("${binding.qualifiedName} is not a class type")
 
         this.signature = binding.signature() as ClassTypeSignature

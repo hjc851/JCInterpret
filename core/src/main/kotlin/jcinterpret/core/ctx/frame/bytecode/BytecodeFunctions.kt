@@ -9,14 +9,18 @@ import jcinterpret.core.ctx.frame.synthetic.SyntheticInstruction
 import jcinterpret.core.ctx.frame.synthetic.ReturnValue
 import jcinterpret.core.ctx.frame.synthetic.ReturnVoid
 import jcinterpret.core.ctx.meta.Intrinsics
+import jcinterpret.core.ctx.meta.Records
 import jcinterpret.core.memory.heap.*
 import jcinterpret.core.memory.stack.*
 import jcinterpret.core.trace.TraceRecord
 import jcinterpret.signature.*
+import org.objectweb.asm.ConstantDynamic
 import org.objectweb.asm.Handle
 import org.objectweb.asm.Opcodes
 import org.objectweb.asm.Type
+import org.objectweb.asm.tree.AbstractInsnNode
 import org.objectweb.asm.tree.InvokeDynamicInsnNode
+import org.objectweb.asm.tree.VarInsnNode
 import java.util.*
 
 /** The uses that Java compilers make of `invokedynamic`. */
@@ -37,6 +41,8 @@ object BytecodeFunctions: Instruction() {
 
             // The equals, hashCode and toString of a record
             "java/lang/runtime/ObjectMethods.bootstrap" -> recordMethod(ctx, frame, node)
+
+            "java/lang/runtime/SwitchBootstraps.typeSwitch", "java/lang/runtime/SwitchBootstraps.enumSwitch" -> switch(ctx, frame, node)
 
             else -> throw UnsupportedLanguageFeature("The bootstrap method ${node.bsm.owner}.${node.bsm.name} is not supported (${frame.method})")
         }
@@ -208,52 +214,95 @@ object BytecodeFunctions: Instruction() {
     //
 
     private fun recordMethod(ctx: ExecutionContext, frame: BytecodeExecutionFrame, node: InvokeDynamicInsnNode) {
-        val fields = node.bsmArgs.drop(2).map { it as Handle }
-        val owner = ClassTypeSignature((node.bsmArgs[0] as Type).internalName)
-        fun values(obj: ObjectType) = fields.map { obj.load(owner, it.name, SignatureParser(it.desc).parseTypeSignature(), ctx) }
+        val components = node.bsmArgs.drop(2).map { it as Handle }.map { it.name to SignatureParser(it.desc).parseTypeSignature() }
+        val record = Records(ClassTypeSignature((node.bsmArgs[0] as Type).internalName), components)
 
         val other = if (node.name == "equals") frame.pop() as ReferenceValue else null
-        val self = ctx.heapArea.dereference(frame.pop() as ReferenceValue) as ObjectType
+        val self = frame.pop() as ReferenceValue
 
         frame.push(when (node.name) {
-            "equals" -> equal(ctx, self, other!!, ::values)
-
-            "toString" -> {
-                val names = (node.bsmArgs[1] as String).split(";").filter { it.isNotEmpty() }
-                val simpleName = owner.className.substringAfterLast('/').substringAfterLast('$')
-                val parts = values(self).flatMapIndexed { i, value ->
-                    listOf(ConcreteStringValue((if (i == 0) "" else ", ") + names[i] + "="), Operators.stringValue(ctx, value))
-                }
-                val all = listOf(ConcreteStringValue("$simpleName[")) + parts + ConcreteStringValue("]")
-                ctx.heapArea.allocateSymbolicString(ctx, all.reduce { l, r -> Operators.concat(ctx, l, r) }).ref()
-            }
-
-            // How the hashes of fields are combined is not specified
-            else -> ctx.heapArea.allocateSymbolic(ctx, PrimitiveTypeSignature.INT)
+            "equals" -> record.equals(ctx, self, other!!)
+            "toString" -> record.toString(ctx, self)
+            else -> record.hashCode(ctx)
         })
     }
 
-    private fun equal(ctx: ExecutionContext, self: ObjectType, ref: ReferenceValue, values: (ObjectType) -> List<StackValue>): StackValue {
-        if (ctx.heapArea.isNull(ref)) return StackBoolean(false)
-        val other = ctx.heapArea.peek(ref)
-        if (other.id == self.id) return StackBoolean(true)
-        if (other.type != self.type) return if (other is SymbolicObject) ctx.heapArea.allocateSymbolic(ctx, PrimitiveTypeSignature.BOOLEAN) else StackBoolean(false)
+    //
+    //  Switches
+    //
 
-        val results = values(self).zip(values(other as ObjectType)).map { (l, r) ->
-            when {
-                l !is ReferenceValue || r !is ReferenceValue -> Operators.binary(ctx, BinaryOperator.EQUALS, Operators.promote(l.type, r.type), l, r)
-                l.id == r.id -> StackBoolean(true)
-                ctx.heapArea.isNull(l) || ctx.heapArea.isNull(r) -> StackBoolean(ctx.heapArea.isNull(l) && ctx.heapArea.isNull(r))
-                else -> {
-                    val a = ctx.heapArea.peek(l)
-                    val b = ctx.heapArea.peek(r)
-                    if (a is BoxedStringObject && b is BoxedStringObject && a.value is ConcreteStringValue && b.value is ConcreteStringValue) StackBoolean(a.value == b.value)
-                    else ctx.heapArea.allocateSymbolic(ctx, PrimitiveTypeSignature.BOOLEAN)
-                }
-            }
+    /** Finds the first label, not before one given, that a value matches. Null is numbered -1. */
+    private fun switch(ctx: ExecutionContext, frame: BytecodeExecutionFrame, node: InvokeDynamicInsnNode) {
+        val labels = node.bsmArgs.toList()
+        val owner = Type.getArgumentTypes(node.desc)[0]
+        val types = labels.filterIsInstance<Type>().map { SignatureParser(it.descriptor).parseTypeSignature() }
+        val enums = labels.filterIsInstance<ConstantDynamic>().filter { !isPrimitive(it) }.map { enumConstant(it).first }
+        validateSignatures(ctx, *(types + enums).toTypedArray())
+        enums.forEach { ctx.classArea.requireInitialised(it) }
+        val isEnum = node.bsm.name == "enumSwitch"
+        if (isEnum) {
+            val type = ClassTypeSignature(owner.internalName)
+            validateSignatures(ctx, type)
+            ctx.classArea.requireInitialised(type)
         }
-        if (results.any { it is StackBoolean && !it.value }) return StackBoolean(false)
-        return results.filter { it !is StackBoolean }
-            .reduceOrNull { l, r -> Operators.binary(ctx, BinaryOperator.AND, StackType.BOOLEAN, l, r) } ?: StackBoolean(true)
+
+        val start = (frame.pop() as StackInt).value
+        val top = frame.pop()
+        // A component of a record can be a primitive, which only ever matches its own type
+        val value = top as? ReferenceValue ?: ctx.heapArea.getOrBox(Operators.convert(ctx, top, SignatureParser(owner.descriptor).parseTypeSignature())).ref()
+
+        fun result(index: Int): (ExecutionContext) -> Unit = { it.currentFrame.push(StackInt(index)) }
+
+        fun test(c: ExecutionContext, index: Int) {
+            if (index >= labels.size) return result(index)(c)
+            val condition = when (val label = labels[index]) {
+                is Type -> Operators.instanceOf(c, value, SignatureParser(label.descriptor).parseTypeSignature())
+                is Int -> integer(c, value, label)
+                is String -> if (isEnum) constant(c, value, ClassTypeSignature(owner.internalName), label) else string(c, value, label)
+                is ConstantDynamic -> if (isPrimitive(label)) StackBoolean(top !is ReferenceValue && label.name == owner.descriptor) else enumConstant(label).let { (type, name) -> constant(c, value, type, name) }
+                else -> throw UnsupportedLanguageFeature("The case $label is not supported (${frame.method})")
+            }
+            c.branch(condition, result(index)) { test(it, index + 1) }
+        }
+
+        ctx.branch(Operators.same(ctx, value, StackNil), result(-1)) { test(it, start) }
+    }
+
+    private fun isPrimitive(label: ConstantDynamic) = label.bootstrapMethod.name == "primitiveClass"
+
+    /** Whether [instruction] begins a switch, to which it goes back if what a label asks for besides is not met. */
+    fun isSwitch(instruction: AbstractInsnNode): Boolean {
+        val following = generateSequence(instruction) { it.next }.filter { it.opcode >= 0 }.take(3).toList()
+        val node = following.lastOrNull() as? InvokeDynamicInsnNode ?: return false
+        return following[0] is VarInsnNode && following[1] is VarInsnNode && node.bsm.owner == "java/lang/runtime/SwitchBootstraps"
+    }
+
+    private fun integer(ctx: ExecutionContext, value: ReferenceValue, label: Int): StackValue {
+        val box = ctx.heapArea.peek(value) as? BoxedStackValueObject ?: return StackBoolean(false)
+        if (box.value.type != StackType.INT && Operators.promote(box.value.type) != StackType.INT) return StackBoolean(false)
+        return Operators.binary(ctx, BinaryOperator.EQUALS, StackType.INT, Operators.convert(ctx, box.value, StackType.INT), StackInt(label))
+    }
+
+    private fun string(ctx: ExecutionContext, value: ReferenceValue, label: String): StackValue {
+        val text = (ctx.heapArea.peek(value) as? BoxedStringObject)?.value ?: return StackBoolean(false)
+        val other = ctx.heapArea.getOrAllocateString(label).ref()
+        val result = if (text is ConcreteStringValue) StackBoolean(text.value == label)
+        else BinaryOperationValue(value, other, StackType.BOOLEAN, BinaryOperator.EQUALS)
+        ctx.records.add(TraceRecord.StackTransformation(value, other, result, BinaryOperator.EQUALS))
+        return result
+    }
+
+    private fun constant(ctx: ExecutionContext, value: ReferenceValue, type: ClassTypeSignature, name: String): StackValue {
+        val other = ctx.classArea.getClass(type).getStaticField(ctx, name, type).value as ReferenceValue
+        val result = if (value == other || ctx.heapArea.peek(value) is ConcreteObject) StackBoolean(value == other)
+        else BinaryOperationValue(value, other, StackType.BOOLEAN, BinaryOperator.EQUALS)
+        ctx.records.add(TraceRecord.StackTransformation(value, other, result, BinaryOperator.EQUALS))
+        return result
+    }
+
+    /** The class and name in a constant, which is written as `EnumDesc.of(ClassDesc.of(class), name)`. */
+    private fun enumConstant(label: ConstantDynamic): Pair<ClassTypeSignature, String> {
+        val type = label.getBootstrapMethodArgument(1) as ConstantDynamic
+        return ClassTypeSignature((type.getBootstrapMethodArgument(1) as String).replace('.', '/')) to label.getBootstrapMethodArgument(2) as String
     }
 }

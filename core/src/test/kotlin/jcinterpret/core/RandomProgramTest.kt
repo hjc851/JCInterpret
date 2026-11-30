@@ -8,14 +8,32 @@ import kotlin.random.Random
 class RandomProgramTest {
 
     /** Generates code over the `int` variables [names] and the array `z`, all of which are in scope. */
-    private class Generator(private val random: Random, private val names: List<String>, private val symbolic: Boolean) {
+    private class Generator(private val random: Random, private val names: List<String>, private val symbolic: Boolean, private val modern: Boolean = false) {
         private var loops = 0
         private var depth = 0
 
         private fun pick(vararg options: () -> String) = options.random(random)()
         private fun name() = names.random(random)
 
-        fun expression(d: Int): String = if (d == 0) pick({ name() }, { random.nextInt(-9, 10).toString().let { if (it.startsWith("-")) "($it)" else it } })
+        private fun fresh() = "v${loops++}"
+
+        /** Uses records, patterns and switch expressions. */
+        private fun modernExpression(d: Int): String {
+            val x = fresh()
+            val y = fresh()
+            return pick(
+                { "(switch (${expression(d - 1)} & 3) { case 0 -> ${expression(d - 1)}; case 1, 2 -> { ${statement(0)} yield 0 + ${expression(d - 1)}; } default -> ${expression(d - 1)}; })" },
+                { "(switch (${expression(d - 1)} & 1) { case 0: ${statement(0)} default: yield 0 + ${expression(d - 1)}; })" },
+                { "(box(${expression(d - 1)}) instanceof Integer $x && $x > ${expression(0)} ? $x : ${expression(d - 1)})" },
+                { "(new P(${expression(d - 1)}, box(${expression(d - 1)})) instanceof P(int $x, Integer $y) ? $x ^ $y : ${expression(0)})" },
+                { "(new P(${expression(0)}, null) instanceof P(var $x, Integer $y) ? $y : ${expression(d - 1)})" },
+                { "(switch (box(${expression(d - 1)})) { case Integer $x when $x < ${random.nextInt(-5, 6)} -> ${expression(0)}; case Integer $y -> $y + ${expression(0)}; case P(var _, var _) -> 1; default -> 0; })" },
+                { "(switch ((Object) new P(${expression(d - 1)}, \"s\")) { case P(int $x, Integer _) -> $x; case P(int $x, String _) when ($x & 3) != ${random.nextInt(0, 4)} -> $x; default -> ${expression(0)}; })" },
+                { "(new P(${expression(d - 1)}, null).x())" }
+            )
+        }
+
+        fun expression(d: Int): String = if (modern && d > 0 && random.nextInt(3) == 0) modernExpression(d) else if (d == 0) pick({ name() }, { random.nextInt(-9, 10).toString().let { if (it.startsWith("-")) "($it)" else it } })
         else pick(
             { expression(0) },
             { "(${expression(d - 1)} ${listOf("+", "-", "*", "&", "|", "^").random(random)} ${expression(d - 1)})" },
@@ -95,6 +113,32 @@ class RandomProgramTest {
             listOf(int, int),
             values.flatMap { p -> values.map { q -> listOf<Any?>(p, q) } },
             config = ExecutionConfig(maxPaths = 4000)
+        )
+    }
+
+    private val helpers = "record P(int x, Object y) { } static Object box(Object o) { return o; }"
+
+    @TestFactory
+    fun modernConcrete() = (1..200).map { seed ->
+        val random = Random(seed)
+        val names = listOf("p", "q", "s")
+        val generator = Generator(random, names, false, modern = true)
+        val body = (1..5).joinToString("\n") { generator.statement(3) }
+        val init = names.joinToString(" ") { "int $it = ${random.nextInt(-9, 10)};" }
+        Programs.concrete("seed $seed", "public class T { static int r; $helpers public static void main(String[] a) { $init int[] z = {1, -2, 3};\n$body\nr = p ^ q * 31 ^ s * 17 ^ z[0] + z[1] + z[2]; } }", release = 25)
+    }
+
+    @TestFactory
+    fun modernSymbolic() = (1..150).map { seed ->
+        val generator = Generator(Random(seed), listOf("p", "q", "s"), true, modern = true)
+        val body = (1..3).joinToString("\n") { generator.statement(2) }
+        val int = Int::class.javaPrimitiveType!!
+        val values = listOf(-7, 0, 1, 5)
+        Programs.symbolic(
+            "seed $seed",
+            "public class T { static int r; $helpers public static void main(int p, int q) { int s = 3; int[] z = {1, p, 3};\n$body\nr = p ^ q * 31 ^ s * 17 ^ z[0] + z[1] + z[2]; } }",
+            listOf(int, int), values.flatMap { p -> values.map { q -> listOf<Any?>(p, q) } },
+            config = ExecutionConfig(maxPaths = 4000), release = 25
         )
     }
 }

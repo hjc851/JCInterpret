@@ -1,5 +1,6 @@
 package jcinterpret.core.ctx.frame.interpreted
 
+import jcinterpret.core.control.HaltException
 import jcinterpret.core.control.UnsupportedLanguageFeature
 import jcinterpret.core.ctx.ExecutionContext
 import jcinterpret.core.ctx.Operators
@@ -21,8 +22,8 @@ object ASTDecoder {
 
     private fun unsupported(node: ASTNode, what: String = node.javaClass.simpleName): Nothing {
         val unit = node.root as? CompilationUnit
-        val type = unit?.types()?.firstOrNull() as? AbstractTypeDeclaration
-        throw UnsupportedLanguageFeature("$what is not supported (${type?.name}:${unit?.getLineNumber(node.startPosition)})")
+        val type = (unit?.types()?.firstOrNull() as? AbstractTypeDeclaration)?.resolveBinding()?.name
+        throw UnsupportedLanguageFeature("$what is not supported ($type:${unit?.getLineNumber(node.startPosition)})")
     }
 
     //
@@ -69,8 +70,15 @@ object ASTDecoder {
             is SwitchStatement -> {
                 frame.control.push(BreakScope(frame, labels(node), true))
                 frame.locals.push()
-                val statements = node.statements().map { it as Statement }
-                frame.run(decode_expr(node.expression), switch_start(statements, node.expression.resolveTypeBinding().isEnum), block_pop, scope_pop)
+                frame.run(decode_expr(node.expression), switch_start(Switch(node, node.expression, node.statements())), block_pop, scope_pop)
+            }
+
+            // JDT writes the expression after an arrow as yielding it, even where that has no use
+            is YieldStatement -> if (node.isImplicit && node.parent is SwitchStatement) frame.run(effect(node.expression)) else {
+                val switch = generateSequence(node.parent) { it.parent }.first { it is SwitchExpression } as SwitchExpression
+                val type = switch.resolveTypeBinding()?.takeIf { !it.isNullType }
+                frame.run(listOf(decode_expr(node.expression)) + listOfNotNull(type?.let { convert(typeOf(it)) }) +
+                    perform("yield") { c, f -> f.complete(c, Yield(f.pop())) })
             }
 
             is LabeledStatement -> when (node.body) {
@@ -135,8 +143,10 @@ object ASTDecoder {
 
     private fun declarations(fragments: List<*>): List<InterpretedInstruction> = fragments.flatMap {
         val fragment = it as VariableDeclarationFragment
-        val type = typeOf(fragment.resolveBinding().type)
         val name = fragment.name.identifier
+        // Unnamed variables need not have a binding, unlike those named _ before that had a meaning
+        val variable = fragment.resolveBinding() ?: return@flatMap effect(fragment.initializer)
+        val type = typeOf(variable.type)
 
         val allocate = allocate(name, type)
         if (fragment.initializer == null) listOf(allocate)
@@ -190,13 +200,16 @@ object ASTDecoder {
             clause as CatchClause
             val declared = clause.exception.type
             val types = if (declared is UnionType) declared.types().map { it as Type } else listOf(declared)
-            val variable = clause.exception.resolveBinding()
+            val variable: IVariableBinding? = clause.exception.resolveBinding()
 
+            val name = variable?.name ?: "_"
             CatchScope.Handler(types.map { signature(it.resolveBinding()) }) { exception ->
                 perform("catch") { c, f ->
-                    require(c, typeOf(variable.type))
+                    if (variable != null) require(c, typeOf(variable.type))
                     f.locals.push()
-                    f.declare(c, variable.name, typeOf(variable.type), exception)
+                    if (variable != null) {
+                        f.declare(c, name, typeOf(variable.type), exception)
+                    }
                     f.run(decode_stmt(clause.body), block_pop)
                 }
             }
@@ -213,8 +226,19 @@ object ASTDecoder {
             return
         }
 
+        // A variable declared beforehand
+        if (resource is Expression && resource !is VariableDeclarationExpression) {
+            frame.run(decode_expr(resource), perform("resource") { _, f ->
+                val ref = f.pop() as ReferenceValue
+                val close = perform("close $resource") { c, g -> if (!c.heapArea.isNull(ref)) g.run(push(ref), invoke_virtual(CLOSE)) }
+                f.control.push(FinallyScope(f, close))
+                f.run(perform("try") { _, g -> attemptWith(g, node, resources.drop(1)) }, scope_pop, close)
+            })
+            return
+        }
+
         frame.locals.push()
-        val declaration = resource as? VariableDeclarationExpression ?: unsupported(node, "A resource that is not declared")
+        val declaration = resource as VariableDeclarationExpression
         val name = (declaration.fragments().single() as VariableDeclarationFragment).name.identifier
 
         val close = perform("close $name") { c, f ->
@@ -237,6 +261,7 @@ object ASTDecoder {
             is ParenthesizedExpression -> frame.run(decode_expr(node.expression))
 
             // JDT merges adjacent string literals, after which it no longer has the value of each
+            is TextBlock -> frame.run(constant(node.literalValue, ClassTypeSignature("java/lang/String")))
             is StringLiteral -> frame.run(constant(node.literalValue, ClassTypeSignature("java/lang/String")))
             is CharacterLiteral -> frame.push(StackChar(node.charValue()))
             is BooleanLiteral -> frame.push(StackBoolean(node.booleanValue()))
@@ -270,6 +295,18 @@ object ASTDecoder {
             }
 
             is CastExpression -> frame.run(decode_expr(node.expression), cast(typeOf(node.type.resolveBinding())))
+            is PatternInstanceofExpression -> {
+                // Unlike in a switch or a record, a pattern never matches null
+                frame.run(decode_expr(node.leftOperand), match(node.pattern, null))
+            }
+
+            is SwitchExpression -> {
+                frame.control.push(YieldScope(frame))
+                frame.locals.push()
+                frame.run(decode_expr(node.expression), switch_start(Switch(node, node.expression, node.statements())),
+                    perform("no value") { _, _ -> throw HaltException("A switch expression has no value") })
+            }
+
             is InstanceofExpression -> frame.run(decode_expr(node.leftOperand), instanceof(typeOf(node.rightOperand.resolveBinding())))
 
             is ArrayCreation ->

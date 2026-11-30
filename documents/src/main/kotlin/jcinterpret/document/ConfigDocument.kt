@@ -25,6 +25,9 @@ data class ConfigDocument (
     /** The JDK to resolve library classes against, or an `rt.jar`. Defaults to the running JDK. */
     val jdkHome: String? = null,
 
+    /** The version of Java that projects are written in, such as `1.8` or `21`. Defaults to that of the JDK. */
+    val languageLevel: String? = null,
+
     /** Whether to execute the `source` of projects, or the `bytecode` of class files found with it. */
     val mode: String = "source"
 ) {

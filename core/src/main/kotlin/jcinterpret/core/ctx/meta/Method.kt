@@ -48,7 +48,7 @@ abstract class Method(val desc: MethodDescriptor) {
         }
 
         // The constructor of Object does nothing, and would be recorded for every object
-        if (sig.declaringClassSignature == ClassTypeSignature.OBJECT && sig.methodSignature.name == "<init>") return
+        if ((sig.declaringClassSignature == ClassTypeSignature.OBJECT || sig.declaringClassSignature == Records.RECORD) && sig.methodSignature.name == "<init>") return
 
         if (desc.isStatic) ctx.records.add(TraceRecord.StaticLibraryMethodCall(sig, params, result))
         else ctx.records.add(TraceRecord.InstanceLibraryMethodCall(sig, selfRef!!, params, result))
@@ -122,8 +122,7 @@ class OpaqueMethod(desc: MethodDescriptor): Method(desc) {
 }
 
 /** A method whose behaviour is built into the interpreter. Falls back to being opaque. */
-class IntrinsicMethod(desc: MethodDescriptor, val body: Intrinsic): Method(desc) {
-    override val isProvided get() = false
+class IntrinsicMethod(desc: MethodDescriptor, val body: Intrinsic, override val isProvided: Boolean = false): Method(desc) {
 
     override fun invoke(ctx: ExecutionContext, selfRef: ReferenceValue?, params: Array<StackValue>) {
         if (!body(ctx, selfRef, params)) invokeOpaquely(ctx, selfRef, params)

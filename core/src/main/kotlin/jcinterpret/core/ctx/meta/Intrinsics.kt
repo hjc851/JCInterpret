@@ -42,6 +42,12 @@ object Intrinsics {
         val sig = descriptor.qualifiedSignature
         val name = sig.methodSignature.name
 
+        // Compilers check for null by calling this
+        if (sig.toString() == "Ljava/util/Objects;requireNonNull(Ljava/lang/Object;)Ljava/lang/Object;") return recorded(sig) { c, _, params ->
+            c.heapArea.dereference(params.single() as ReferenceValue)
+            push(c, params.single())
+        }
+
         boxing[sig.toString()]?.let { return it }
         strings[sig.toString()]?.let { return recorded(sig, it) }
 

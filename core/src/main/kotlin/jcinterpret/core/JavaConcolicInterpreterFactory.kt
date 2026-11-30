@@ -12,6 +12,9 @@ import jcinterpret.core.memory.stack.StackReference
 import jcinterpret.core.memory.stack.StackValue
 import jcinterpret.core.source.SourceLibrary
 import jcinterpret.core.trace.TraceRecord
+import jcinterpret.signature.MethodSignature
+import jcinterpret.signature.MethodTypeSignature
+import jcinterpret.signature.PrimitiveTypeSignature
 import jcinterpret.signature.QualifiedMethodSignature
 import java.util.*
 
@@ -69,7 +72,17 @@ object JavaConcolicInterpreterFactory {
             }
 
             instructions.push(Tracehook { TraceRecord.EntryScope((it.currentFrame.peek()) as StackReference) })
-            instructions.push(AllocateSymbolic(entryPoint.declaringClassSignature, mayBeNull = false))
+
+            // An instance main method is called on an object that the launcher creates. Any other's could be anything
+            val type = entryPoint.declaringClassSignature
+            val constructor = MethodSignature("<init>", MethodTypeSignature(emptyArray(), PrimitiveTypeSignature.VOID))
+            val isLaunched = methodDescriptor.signature.name == "main" && constructor.toString() in descLibrary.getDescriptor(type).methods
+            if (isLaunched) {
+                instructions.push(InvokeSpecial(QualifiedMethodSignature(type, constructor)))
+                instructions.push(AllocateObject(type))
+            } else {
+                instructions.push(AllocateSymbolic(type, mayBeNull = false))
+            }
         }
 
         instructions.push(Tracehook { TraceRecord.EntryMethod(methodDescriptor.qualifiedSignature) })

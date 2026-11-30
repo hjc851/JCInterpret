@@ -139,4 +139,28 @@ class PidgeonTest {
         val output = process.inputStream.bufferedReader().readText()
         assertEquals(0, process.waitFor(), output)
     }
+
+    @Test
+    fun `modern projects`() {
+        project("p", "Object o = a.length; r = switch (o) { case Integer i when i > 2 -> i; default -> new P(4).x(); };", "record P(int x) { }")
+        Files.writeString(Files.createDirectories(root.resolve("sources/compact")).resolve("App.java"), "void main() { IO.println(\"hi\"); }")
+        val summary = run()
+        assertEquals(emptyList<Failure>(), summary.failures)
+        assertEquals(listOf("compact", "p"), summary.traced)
+        assertTrue(exists("traces/compact/LApp;main()V.ser"))
+    }
+
+    @Test
+    fun `projects with a module declaration`() {
+        project("p", "r = 1;")
+        Files.writeString(root.resolve("sources/p/module-info.java"), "module p { requires java.sql; }")
+        assertEquals(emptyList<Failure>(), run().failures)
+    }
+
+    @Test
+    fun `the language level can be lowered`() {
+        // Words that have since been taken
+        project("p", "int _ = 1; int yield = 2, record = 3; r = _ + yield + record;", "class var { }")
+        assertEquals(listOf("p"), run(", \"languageLevel\": \"1.8\"").traced)
+    }
 }
