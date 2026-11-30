@@ -34,7 +34,8 @@ object ExecutionContextCloner {
             heapArea,
             classArea,
             nativeArea,
-            frames
+            frames,
+            oldCtx.config
         )
     }
 

@@ -17,5 +17,33 @@ repositories {
 dependencies {
     implementation "org.jetbrains.kotlin:kotlin-stdlib"
     implementation files('lib/tools.jar')
-    testImplementation group: 'junit', name: 'junit', version: '4.12'
+}
+
+subprojects {
+    group = 'me.haydencheers'
+    version = '1.0-SNAPSHOT'
+
+    repositories {
+        mavenCentral()
+    }
+
+    plugins.withId('java') {
+        java {
+            sourceCompatibility = JavaVersion.VERSION_25
+        }
+
+        dependencies {
+            testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+            testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.11.4'
+        }
+
+        tasks.withType(Test).configureEach {
+            useJUnitPlatform()
+            maxHeapSize = '2g'
+
+            // Interpreter bugs often show up as non-termination
+            systemProperty 'junit.jupiter.execution.timeout.default', '60 s'
+            systemProperty 'junit.jupiter.execution.timeout.thread.mode.default', 'SEPARATE_THREAD'
+        }
+    }
 }

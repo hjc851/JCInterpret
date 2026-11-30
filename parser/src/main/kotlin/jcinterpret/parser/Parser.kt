@@ -12,7 +12,11 @@ object Parser {
 
     fun parse(sources: List<Path>, libraries: List<Path>, sourceDirectories: List<Path>): List<CompilationUnit> {
         val parser = ASTParser.newParser(AST.JLS10)
-        parser.setCompilerOptions(mutableMapOf(JavaCore.COMPILER_SOURCE to "1.8"))
+        parser.setCompilerOptions(mutableMapOf(
+            JavaCore.COMPILER_SOURCE to "1.8",
+            JavaCore.COMPILER_COMPLIANCE to "1.8",
+            JavaCore.COMPILER_CODEGEN_TARGET_PLATFORM to "1.8"
+        ))
         parser.setKind(ASTParser.K_COMPILATION_UNIT)
         parser.setResolveBindings(true)
         parser.setBindingsRecovery(true)

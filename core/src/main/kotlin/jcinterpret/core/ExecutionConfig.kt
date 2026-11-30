@@ -1,9 +1,9 @@
 package jcinterpret.core
 
-object ExecutionConfig {
-    var loggingEnabled = true
-    var maxRecursiveCalls = 5
-    var maxLoopExecutions = 10
-    var allMethodCoverage = false
-}
-
+/** Settings for one interpreter run. Immutable, so concurrent runs cannot affect each other. */
+data class ExecutionConfig (
+    val loggingEnabled: Boolean = false,
+    val maxRecursiveCalls: Int = 5,
+    val maxLoopExecutions: Int = 10,
+    val allMethodCoverage: Boolean = false
+)

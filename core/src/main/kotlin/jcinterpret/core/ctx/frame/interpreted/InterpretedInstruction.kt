@@ -1,6 +1,5 @@
 package jcinterpret.core.ctx.frame.interpreted
 
-import jcinterpret.core.ExecutionConfig
 import jcinterpret.core.control.ReturnException
 import jcinterpret.core.control.ThrowException
 import jcinterpret.core.ctx.ExecutionContext
@@ -1088,7 +1087,7 @@ class for_loop(val condition: Expression, val body: Statement, val updaters: Mut
     override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
         val result = frame.pop()
 
-        if (counter < ExecutionConfig.maxLoopExecutions) {
+        if (counter < ctx.config.maxLoopExecutions) {
             if (result is StackBoolean) {
                 if (result.value) {
                     frame.instructions.push(this)
@@ -1114,7 +1113,7 @@ class while_loop(val condition: Expression, val body: Statement): InterpretedIns
     override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
         val result = frame.pop()
 
-        if (counter < ExecutionConfig.maxLoopExecutions) {
+        if (counter < ctx.config.maxLoopExecutions) {
             if (result is StackBoolean) {
                 if (result.value) {
                     frame.instructions.push(this)

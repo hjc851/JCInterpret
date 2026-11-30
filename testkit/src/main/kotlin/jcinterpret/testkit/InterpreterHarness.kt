@@ -1,0 +1,66 @@
+package jcinterpret.testkit
+
+import jcinterpret.core.ExecutionConfig
+import jcinterpret.core.JavaConcolicInterpreterFactory
+import jcinterpret.core.JavaConcolicInterpreterFactory.ExecutionMode
+import jcinterpret.core.bytecode.BytecodeLibrary
+import jcinterpret.core.descriptors.DescriptorLibraryFactory
+import jcinterpret.core.descriptors.qualifiedSignature
+import jcinterpret.core.source.SourceLibraryFactory
+import jcinterpret.core.trace.ExecutionTrace
+import jcinterpret.parser.Parser
+import org.eclipse.jdt.core.dom.ASTVisitor
+import org.eclipse.jdt.core.dom.CompilationUnit
+import org.eclipse.jdt.core.dom.MethodDeclaration
+import org.eclipse.jdt.core.dom.TypeDeclaration
+import java.nio.file.Files
+
+/**
+ * Interprets a single-file program. The entry point is the static method [entryName] of the class
+ * [className].
+ */
+object InterpreterHarness {
+
+    fun run(
+        className: String,
+        source: String,
+        entryName: String = "main",
+        config: ExecutionConfig = ExecutionConfig(),
+        mode: ExecutionMode = ExecutionMode.SOURCECODE
+    ): List<ExecutionTrace> {
+        val directory = Files.createTempDirectory("jcinterpret-test")
+        try {
+            val file = directory.resolve("$className.java")
+            Files.writeString(file, source)
+
+            val units = Parser.parse(listOf(file), emptyList(), emptyList())
+            val problems = units.flatMap { it.problems.toList() }.filter { it.isError }
+            if (problems.isNotEmpty())
+                throw InvalidTestProgram("Program does not parse: ${problems.map { it.message }}")
+
+            return JavaConcolicInterpreterFactory.build(
+                mode,
+                findEntry(units, className, entryName).resolveBinding().qualifiedSignature(),
+                DescriptorLibraryFactory.build(units, emptyList(), true),
+                SourceLibraryFactory.build(units),
+                BytecodeLibrary(emptyMap(), emptyMap(), emptyMap()),
+                config
+            ).execute()
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
+    private fun findEntry(units: List<CompilationUnit>, className: String, entryName: String): MethodDeclaration {
+        val found = mutableListOf<MethodDeclaration>()
+        for (unit in units) unit.accept(object : ASTVisitor() {
+            override fun visit(node: MethodDeclaration): Boolean {
+                val owner = node.parent as? TypeDeclaration
+                if (owner?.name?.identifier == className && node.name.identifier == entryName) found.add(node)
+                return true
+            }
+        })
+        return found.singleOrNull()
+            ?: throw InvalidTestProgram("Expected one method $className.$entryName, found ${found.size}")
+    }
+}

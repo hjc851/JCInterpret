@@ -26,13 +26,14 @@ object JavaConcolicInterpreterFactory {
         entryPoint: QualifiedMethodSignature,
         descLibrary: DescriptorLibrary,
         srcLibrary: SourceLibrary,
-        bcLibrary: BytecodeLibrary
+        bcLibrary: BytecodeLibrary,
+        config: ExecutionConfig = ExecutionConfig()
     ): JavaConcolicInterpreter {
 
         val contexts = mutableListOf<ExecutionContext>()
         val interpreter = JavaConcolicInterpreter(contexts)
 
-        val ctx = buildSourceCodeExecutionContext(mode, entryPoint, descLibrary, srcLibrary, bcLibrary, interpreter)
+        val ctx = buildSourceCodeExecutionContext(mode, entryPoint, descLibrary, srcLibrary, bcLibrary, interpreter, config)
         contexts.add(ctx)
 
         return interpreter
@@ -44,7 +45,8 @@ object JavaConcolicInterpreterFactory {
         descLibrary: DescriptorLibrary,
         srcLibrary: SourceLibrary,
         bcLibrary: BytecodeLibrary,
-        interpreter: JavaConcolicInterpreter
+        interpreter: JavaConcolicInterpreter,
+        config: ExecutionConfig
     ): ExecutionContext {
         val methodDescriptor = descLibrary.getDescriptor(entryPoint)
 
@@ -87,7 +89,8 @@ object JavaConcolicInterpreterFactory {
             HeapArea((1), mutableMapOf(), mutableMapOf()),
             ClassArea(mode, mutableMapOf()),
             NativeArea(),
-            frames
+            frames,
+            config
         )
     }
 }

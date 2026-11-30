@@ -5,13 +5,6 @@ plugins {
     id 'application'
 }
 
-group 'me.haydencheers'
-version '1.0-SNAPSHOT'
-
-repositories {
-    mavenCentral()
-}
-
 application {
     mainClass = 'jcinterpret.pidgeon.Pidgeon'
 }
@@ -52,6 +45,4 @@ dependencies {
     implementation files('../lib/tools.jar')
 
     implementation 'com.opencsv:opencsv:5.4'
-
-    testImplementation "junit:junit:4.12"
 }

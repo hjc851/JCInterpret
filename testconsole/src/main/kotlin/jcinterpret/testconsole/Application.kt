@@ -28,9 +28,11 @@ fun main(args: Array<String>) {
         error("The passed argument is not a path to a file")
 
     val document = DocumentUtils.readJson(docPath, ConfigDocument::class)
-    ExecutionConfig.loggingEnabled = document.loggingEnabled
-    ExecutionConfig.maxLoopExecutions = document.maxLoopExecutions
-    ExecutionConfig.maxRecursiveCalls = document.maxRecursiveCalls
+    val config = ExecutionConfig(
+        loggingEnabled = document.loggingEnabled,
+        maxLoopExecutions = document.maxLoopExecutions,
+        maxRecursiveCalls = document.maxRecursiveCalls
+    )
 
     val root = docPath.parent
     val projectsRoot = root.resolve(document.projectsRoot)
@@ -108,7 +110,7 @@ fun main(args: Array<String>) {
                 sig,
                 project.descriptorLibrary,
                 project.sourceLibrary,
-                project.bytecodeLibrary
+                project.bytecodeLibrary, config
             )
             val traces = interpreter.execute()
             return@map entry to traces

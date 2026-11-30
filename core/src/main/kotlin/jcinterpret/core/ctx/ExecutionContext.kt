@@ -32,7 +32,8 @@ class ExecutionContext (
     val heapArea: HeapArea,
     val classArea: ClassArea,
     val nativeArea: NativeArea,
-    val frames: Stack<ExecutionFrame>
+    val frames: Stack<ExecutionFrame>,
+    val config: ExecutionConfig
 ) {
     val currentFrame: ExecutionFrame
         get() = frames.peek()
@@ -48,7 +49,7 @@ class ExecutionContext (
             val currentFrame = this.currentFrame
 
             if (lastFrame != currentFrame) {
-                if (ExecutionConfig.loggingEnabled) println("Frame: $currentFrame")
+                if (config.loggingEnabled) println("Frame: $currentFrame")
                 lastFrame = currentFrame
             }
 
@@ -56,7 +57,7 @@ class ExecutionContext (
                 currentFrame.executeNextInstruction(this)
 
             } catch (e: ReturnException) {
-                if (ExecutionConfig.loggingEnabled) println("Returning from $currentFrame")
+                if (config.loggingEnabled) println("Returning from $currentFrame")
                 val ret = e.value
                 frames.pop()
                 if (ret != null && frames.isNotEmpty())
@@ -105,7 +106,7 @@ class ExecutionContext (
                 break@execution
 
             } catch (e: ClassAreaFault) {
-                if (ExecutionConfig.loggingEnabled) println("Class area fault ${e.sigs}")
+                if (config.loggingEnabled) println("Class area fault ${e.sigs}")
 
                 val frame = classArea.buildClassLoaderFrame(e.sigs)
                 frames.push(frame)
@@ -115,7 +116,7 @@ class ExecutionContext (
             }
         }
 
-        if (ExecutionConfig.loggingEnabled) println("TERMINATE")
+        if (config.loggingEnabled) println("TERMINATE")
         return ExecutionTrace(records, heapArea)
     }
 
@@ -127,7 +128,7 @@ class ExecutionContext (
         val newContext = ExecutionContextCloner.clone(this)
         interpreter.addContext(newContext)
         handle(newContext)
-        if (ExecutionConfig.loggingEnabled) println("FORK")
+        if (config.loggingEnabled) println("FORK")
     }
 
     //

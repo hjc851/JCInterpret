@@ -1,6 +1,5 @@
 package jcinterpret.core.ctx.frame.synthetic
 
-import jcinterpret.core.ExecutionConfig
 import jcinterpret.core.control.ClassAreaFault
 import jcinterpret.core.ctx.ExecutionContext
 import jcinterpret.core.ctx.frame.ExecutionFrame
@@ -20,7 +19,7 @@ class SyntheticExecutionFrame (
             ReturnVoid.execute(ctx, this)
 
         val instruction = instructions.pop()
-        if (ExecutionConfig.loggingEnabled) println("\t$instruction")
+        if (ctx.config.loggingEnabled) println("\t$instruction")
 
         try {
             instruction.execute(ctx, this)

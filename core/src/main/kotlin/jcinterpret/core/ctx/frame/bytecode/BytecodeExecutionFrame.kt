@@ -47,8 +47,8 @@ class BytecodeExecutionFrame(
         loopCounter[this.pc-1] = loopCounter.getOrDefault(this.pc-1, 0) + 1
     }
 
-    fun exceededLoopLimit(): Boolean {
-        return loopCounter.getValue(this.pc-1) >= ExecutionConfig.maxLoopExecutions
+    fun exceededLoopLimit(config: ExecutionConfig): Boolean {
+        return loopCounter.getValue(this.pc-1) >= config.maxLoopExecutions
     }
 
     //  //  //  //

@@ -903,7 +903,7 @@ object BytecodeExecutor {
     // value1, value2 →
     fun if_icmpge(ctx: ExecutionContext, frame: BytecodeExecutionFrame) {
         frame.markLoop()
-        val exceeded = frame.exceededLoopLimit()
+        val exceeded = frame.exceededLoopLimit(ctx.config)
 
         val v1 = frame.pop()
         val v2 = frame.pop()

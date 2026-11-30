@@ -1,7 +1,6 @@
 package jcinterpret.core.ctx.meta
 
 import com.sun.tools.classfile.Code_attribute
-import jcinterpret.core.ExecutionConfig
 import jcinterpret.core.ctx.ExecutionContext
 import jcinterpret.core.ctx.frame.bytecode.BytecodeExecutionFrame
 import jcinterpret.core.ctx.frame.interpreted.*
@@ -82,7 +81,7 @@ class InterpretedMethod(desc: MethodDescriptor, val decl: MethodDeclaration): Me
 
         val callCount = ctx.countMethodOccurenceInCallStack(sig)
         val returnType = sig.methodSignature.typeSignature.returnType
-        if (callCount > ExecutionConfig.maxRecursiveCalls || ExecutionConfig.allMethodCoverage == true) {
+        if (callCount > ctx.config.maxRecursiveCalls || ctx.config.allMethodCoverage == true) {
             val result: StackValue?
 
             if (returnType != PrimitiveTypeSignature.VOID) {

@@ -1,6 +1,5 @@
 package jcinterpret.core.ctx.frame.synthetic
 
-import jcinterpret.core.ExecutionConfig
 import jcinterpret.core.control.HaltException
 import jcinterpret.core.control.ReturnException
 import jcinterpret.core.ctx.ExecutionContext
@@ -116,7 +115,7 @@ class ValidateClassDependencies(val sig: ClassTypeSignature) : SyntheticInstruct
         }
 
         validateSignatures(ctx, *sigs.toTypedArray())
-        if (ExecutionConfig.loggingEnabled) println("Validated class ${sig}")
+        if (ctx.config.loggingEnabled) println("Validated class ${sig}")
     }
 }
 
