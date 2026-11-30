@@ -5,36 +5,28 @@ import jcinterpret.core.descriptors.ClassFileFieldDescriptor
 import jcinterpret.core.descriptors.ClassFileMethodDescriptor
 import jcinterpret.core.descriptors.ClassPath
 import jcinterpret.signature.QualifiedMethodSignature
-import jcinterpret.signature.SignatureParser
 import jcinterpret.signature.TypeSignature
 import java.nio.file.Path
 
 object BytecodeLibraryFactory {
     fun build(root: Path): BytecodeLibrary {
-        val cp = ClassPath.build(listOf(root))
+        val types = mutableMapOf<TypeSignature, ClassFileClassTypeDescriptor>()
+        val methods = mutableMapOf<QualifiedMethodSignature, ClassFileMethodDescriptor>()
+        val fields = mutableMapOf<String, ClassFileFieldDescriptor>()
 
-        val typeDeclarations = mutableMapOf<TypeSignature, ClassFileClassTypeDescriptor>()
-        val methodDeclarations = mutableMapOf<QualifiedMethodSignature, ClassFileMethodDescriptor>()
-        val fieldDeclarations =  mutableMapOf<String, ClassFileFieldDescriptor>()
+        for (source in ClassPath.of(listOf(root)).sources) {
+            for (bytes in source.all()) {
+                val type = ClassFileClassTypeDescriptor.parse(bytes, withCode = true)
+                types[type.signature] = type
 
-        for (reader in cp.readers) {
-            for (classfile in reader.classFiles) {
-                val typedesc = ClassFileClassTypeDescriptor(classfile)
-                typeDeclarations[typedesc.signature] = typedesc
+                for (method in type.methods.values)
+                    methods[method.qualifiedSignature] = method as ClassFileMethodDescriptor
 
-                classfile.methods.forEach { method ->
-                    val methoddesc = ClassFileMethodDescriptor(classfile, method)
-                    methodDeclarations[methoddesc.qualifiedSignature] = methoddesc
-                }
-
-                classfile.fields.forEach { field ->
-                    val fielddesc = ClassFileFieldDescriptor(classfile, field)
-                    val id = "${typedesc.signature}.${fielddesc.name}"
-                    fieldDeclarations[id] = fielddesc
-                }
+                for (field in type.fields.values)
+                    fields["${type.signature}.${field.name}"] = field as ClassFileFieldDescriptor
             }
         }
 
-        return BytecodeLibrary(typeDeclarations, methodDeclarations, fieldDeclarations)
+        return BytecodeLibrary(types, methods, fields)
     }
 }

@@ -12,7 +12,7 @@ object MethodFactory {
             return OpaqueMethod(descriptor)
 
         if (ctx.executionMode == JavaConcolicInterpreterFactory.ExecutionMode.PROJECT_BYTECODE) {
-            if (descriptor is ClassFileMethodDescriptor && !descriptor.isAbstract) {
+            if (descriptor is ClassFileMethodDescriptor && descriptor.hasCode) {
                 val isProjectDescriptor = ctx.bytecodeLibrary.getDeclaration(descriptor.qualifiedSignature) != null
                 if (isProjectDescriptor) {
                     return ProjectBytecodeMethod(descriptor)

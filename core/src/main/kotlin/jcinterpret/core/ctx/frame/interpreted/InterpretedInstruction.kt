@@ -244,7 +244,7 @@ class stat_get(val staticType: ClassTypeSignature, val name: String, val fieldTy
         validateSignatures(ctx, staticType, fieldType)
 
         val cls = ctx.classArea.getClass(staticType)
-        val field = cls.getStaticField(name, fieldType)
+        val field = cls.getStaticField(ctx, name, fieldType)
         frame.push(field.value)
     }
 }
@@ -256,7 +256,7 @@ class stat_put(val staticType: ClassTypeSignature, val name: String, val fieldTy
         val value = frame.pop()
 
         val cls = ctx.classArea.getClass(staticType)
-        val field = cls.getStaticField(name, fieldType)
+        val field = cls.getStaticField(ctx, name, fieldType)
         val oldValue = field.value
         field.value = value
 
@@ -388,6 +388,7 @@ data class invoke_virtual(val qsig: QualifiedMethodSignature): invoke_instance()
         val paramCount = sig.typeSignature.argumentTypes.size
         val parameters = frame.pop(paramCount).reversedArray()
         val selfref = getRef(ctx)
+        validateReceiver(ctx, frame, selfref, parameters)
 
         // Get self + invoke lookup cls
         val self = ctx.heapArea.dereference(selfref) as ObjectType
@@ -409,6 +410,7 @@ data class invoke_virtual_super(val qsig: QualifiedMethodSignature): invoke_inst
         val paramCount = sig.typeSignature.argumentTypes.size
         val parameters = frame.pop(paramCount).reversedArray()
         val selfref = getRef(ctx)
+        validateReceiver(ctx, frame, selfref, parameters)
 
         // Get self + invoke lookup cls
         val self = ctx.heapArea.dereference(selfref) as ObjectType
@@ -921,7 +923,7 @@ class cast(val type: TypeSignature): InterpretedInstruction() {
             if (value is StackReference) {
                 val obj = ctx.heapArea.dereference(value)
 
-                if (!ctx.classArea.castWillSucceed(obj.type, type)) {
+                if (!ctx.descriptorLibrary.isAssignable(obj.type, type)) {
                     ctx.heapArea.promote(ctx, value, type)
                 }
 
@@ -975,10 +977,7 @@ class instanceof(val type: ClassTypeSignature): InterpretedInstruction() {
         val value = frame.pop() as StackReference
         val obj = ctx.heapArea.dereference(value)
 
-        val objtype = ctx.classArea.getClass(obj.lookupType)
-        val checkingType = ctx.classArea.getClass(type)
-
-        val result = objtype.isAssignableTo(checkingType)
+        val result = ctx.descriptorLibrary.isAssignable(obj.type, type)
         frame.push(StackBoolean(result))
     }
 }
@@ -1222,7 +1221,7 @@ class conditional_switch(val statements: List<Statement>): InterpretedInstructio
                             val binding = expr.resolveBinding() as IVariableBinding
 
                             val dcls = ctx.classArea.getClass(binding.declaringClass.signature() as ClassTypeSignature)
-                            val field = dcls.staticFields[binding.name]!!
+                            val field = dcls.getStaticField(ctx, binding.name, binding.type.signature())
                             val fval = field.value as StackReference
                             val strobj = ctx.heapArea.dereference(fval) as BoxedStringObject
 

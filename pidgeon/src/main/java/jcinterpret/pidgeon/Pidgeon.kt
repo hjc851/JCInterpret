@@ -14,6 +14,7 @@ import jcinterpret.document.ConfigDocument
 import jcinterpret.document.DocumentUtils
 import jcinterpret.entry.EntryPointFinder
 import jcinterpret.graph.serialization.toSerializable
+import jcinterpret.parser.Jdk
 import jcinterpret.parser.Parser
 import jcinterpret.pidgeon.utils.FileUtils
 import jcinterpret.pidgeon.utils.GraphManifest
@@ -70,6 +71,7 @@ object Pidgeon {
         if (!Files.exists(projectsRoot))
             throw IllegalArgumentException("Unknown projects root $projectsRoot")
 
+        val jdk = document.jdkHome?.let { Jdk.of(root.resolve(it)) } ?: Jdk.running
         val globalLibraries = document.globalLibraries.map { root.resolve(it) }
         val projectLibraries = document.projectLibraries?.map { it.key to it.value.map { root.resolve(it) } }?.toMap()
             ?: emptyMap()
@@ -101,7 +103,7 @@ object Pidgeon {
                     globalLibraries
                 }
 
-                val compilationUnits = Parser.parse(sources, libraries, directories)
+                val compilationUnits = Parser.parse(sources, libraries, directories, jdk)
                 val msg = compilationUnits.flatMap { it.messages.toList() }
                     .filter { it.message.contains("Syntax error") || it.message.contains("cannot be resolved") }
 
@@ -111,7 +113,7 @@ object Pidgeon {
                     return@map null
                 }
 
-                val descriptorLibrary = DescriptorLibraryFactory.build(compilationUnits, libraries, true)
+                val descriptorLibrary = DescriptorLibraryFactory.build(compilationUnits, libraries, jdk)
                 val sourceLibrary = SourceLibraryFactory.build(compilationUnits)
                 val entries = EntryPointFinder.find(compilationUnits, eps)
 

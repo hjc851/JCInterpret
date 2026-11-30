@@ -10,7 +10,7 @@ import java.nio.file.Path
 object Parser {
     val fileEncoding = "UTF-8"
 
-    fun parse(sources: List<Path>, libraries: List<Path>, sourceDirectories: List<Path>): List<CompilationUnit> {
+    fun parse(sources: List<Path>, libraries: List<Path>, sourceDirectories: List<Path>, jdk: Jdk = Jdk.running): List<CompilationUnit> {
         val parser = ASTParser.newParser(AST.JLS10)
         parser.setCompilerOptions(mutableMapOf(
             JavaCore.COMPILER_SOURCE to "1.8",
@@ -21,10 +21,10 @@ object Parser {
         parser.setResolveBindings(true)
         parser.setBindingsRecovery(true)
         parser.setEnvironment(
-                libraries.map { it.toAbsolutePath().toString() }.toTypedArray(),
+                (jdk.parserClasspath + libraries).map { it.toAbsolutePath().toString() }.toTypedArray(),
                 sourceDirectories.map { it.toAbsolutePath().toString() }.toTypedArray(),
                 Array(sourceDirectories.size) { fileEncoding },
-                true
+                false
         )
 
         val requestor = AstRequestor()

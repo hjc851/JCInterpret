@@ -74,5 +74,35 @@ class DescriptorLibrary (
 
         throw UnresolvableDescriptorException(sig)
     }
-}
 
+    //
+    //  Subtyping
+    //
+
+    /** Whether a value of type [from] can be assigned to [to]. Does not require either to be loaded. */
+    fun isAssignable(from: TypeSignature, to: TypeSignature): Boolean {
+        if (from == to) return true
+
+        if (to is ClassTypeSignature) return when (from) {
+            is ClassTypeSignature -> to == ClassTypeSignature.OBJECT || supertypes(from).any { isAssignable(it, to) }
+            is ArrayTypeSignature -> to.className in ARRAY_SUPERTYPES
+            else -> false
+        }
+
+        if (to is ArrayTypeSignature && from is ArrayTypeSignature) {
+            val component = from.componentType
+            return component is ReferenceTypeSignature && isAssignable(component, to.componentType)
+        }
+
+        return false
+    }
+
+    private fun supertypes(type: ClassTypeSignature): List<ClassTypeSignature> {
+        val descriptor = getDescriptor(type)
+        return listOfNotNull(descriptor.superclass) + descriptor.interfaces
+    }
+
+    private companion object {
+        val ARRAY_SUPERTYPES = setOf("java/lang/Object", "java/lang/Cloneable", "java/io/Serializable")
+    }
+}

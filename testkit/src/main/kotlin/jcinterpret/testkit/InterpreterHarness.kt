@@ -8,6 +8,7 @@ import jcinterpret.core.descriptors.DescriptorLibraryFactory
 import jcinterpret.core.descriptors.qualifiedSignature
 import jcinterpret.core.source.SourceLibraryFactory
 import jcinterpret.core.trace.ExecutionTrace
+import jcinterpret.parser.Jdk
 import jcinterpret.parser.Parser
 import org.eclipse.jdt.core.dom.ASTVisitor
 import org.eclipse.jdt.core.dom.CompilationUnit
@@ -26,14 +27,15 @@ object InterpreterHarness {
         source: String,
         entryName: String = "main",
         config: ExecutionConfig = ExecutionConfig(),
-        mode: ExecutionMode = ExecutionMode.SOURCECODE
+        mode: ExecutionMode = ExecutionMode.SOURCECODE,
+        jdk: Jdk = Jdk.running
     ): List<ExecutionTrace> {
         val directory = Files.createTempDirectory("jcinterpret-test")
         try {
             val file = directory.resolve("$className.java")
             Files.writeString(file, source)
 
-            val units = Parser.parse(listOf(file), emptyList(), emptyList())
+            val units = Parser.parse(listOf(file), emptyList(), emptyList(), jdk)
             val problems = units.flatMap { it.problems.toList() }.filter { it.isError }
             if (problems.isNotEmpty())
                 throw InvalidTestProgram("Program does not parse: ${problems.map { it.message }}")
@@ -41,7 +43,7 @@ object InterpreterHarness {
             return JavaConcolicInterpreterFactory.build(
                 mode,
                 findEntry(units, className, entryName).resolveBinding().qualifiedSignature(),
-                DescriptorLibraryFactory.build(units, emptyList(), true),
+                DescriptorLibraryFactory.build(units, emptyList(), jdk),
                 SourceLibraryFactory.build(units),
                 BytecodeLibrary(emptyMap(), emptyMap(), emptyMap()),
                 config

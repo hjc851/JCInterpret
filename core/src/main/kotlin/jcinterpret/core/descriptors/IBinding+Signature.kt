@@ -6,6 +6,8 @@ import org.eclipse.jdt.core.dom.ITypeBinding
 
 fun ITypeBinding.signature(): TypeSignature {
     when {
+        this.isNullType -> return ClassTypeSignature.OBJECT
+
         this.isPrimitive -> {
             return when (this.name) {
                 "byte" -> PrimitiveTypeSignature.BYTE
@@ -27,7 +29,7 @@ fun ITypeBinding.signature(): TypeSignature {
         }
 
         this.isCapture -> {
-            TODO()
+            return this.erasure.signature()
         }
 
         this.isGenericType -> {
@@ -38,7 +40,7 @@ fun ITypeBinding.signature(): TypeSignature {
         }
 
         this.isIntersectionType -> {
-            TODO()
+            return this.erasure.signature()
         }
 
         this.isParameterizedType -> {
@@ -48,11 +50,11 @@ fun ITypeBinding.signature(): TypeSignature {
         }
 
         this.isUpperbound -> {
-            TODO()
+            return this.erasure.signature()
         }
 
         this.isWildcardType -> {
-            TODO()
+            return this.erasure.signature()
         }
 
         this.isTypeVariable -> {

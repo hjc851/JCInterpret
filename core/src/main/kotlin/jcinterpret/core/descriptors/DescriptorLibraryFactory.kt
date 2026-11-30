@@ -1,5 +1,6 @@
 package jcinterpret.core.descriptors
 
+import jcinterpret.parser.Jdk
 import org.eclipse.jdt.core.dom.CompilationUnit
 import java.nio.file.Path
 
@@ -7,20 +8,11 @@ object DescriptorLibraryFactory {
     fun build (
         compilationUnits: List<CompilationUnit>,
         libs: List<Path>,
-        includeBootstrap: Boolean = false
-    ): DescriptorLibrary {
-
-        val resolvers = mutableListOf<DescriptorResolver>(
+        jdk: Jdk = Jdk.running
+    ): DescriptorLibrary = DescriptorLibrary (
+        listOf(
             BindingDescriptorResolver(compilationUnits),
-            ClassFileDescriptorResolver(libs)
+            ClassFileDescriptorResolver(libs, jdk)
         )
-
-        if (includeBootstrap) {
-            resolvers.add(BootstrapDescriptorResolver())
-        }
-
-        return DescriptorLibrary (
-            resolvers
-        )
-    }
+    )
 }

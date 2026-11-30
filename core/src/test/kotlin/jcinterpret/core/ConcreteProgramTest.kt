@@ -119,7 +119,7 @@ class ConcreteProgramTest {
         program("catch", "int r", "try { throw new RuntimeException(); } catch (IllegalStateException e) { r = 1; } catch (RuntimeException e) { r = 2; }"),
         program("catch from callee", "int r", "try { f(); r = 1; } catch (RuntimeException e) { r = 2; }", members = "static void f() { throw new RuntimeException(); }"),
         program("uncaught", "int r", "r = 1; throw new IllegalStateException();"),
-        program("unloaded handler type", "int r", "r = 1; try { throw new IllegalArgumentException(); } catch (java.nio.BufferOverflowException e) { r = 2; }", ENGINE),
+        program("unloaded handler type", "int r", "r = 1; try { throw new IllegalArgumentException(); } catch (java.nio.BufferOverflowException e) { r = 2; }"),
         program("finally", "int r", "int n = 0; try { n += 1; } finally { n += 10; } r = n;"),
         program("finally after catch", "int r", "int n = 0; try { throw new RuntimeException(); } catch (RuntimeException e) { n += 1; } finally { n += 10; } r = n;"),
         program("finally on return", "int r", "f();", ENGINE, members = "static int f() { try { return 1; } finally { r = 42; } }"),

@@ -32,7 +32,6 @@ dependencies {
     implementation group: 'nz.ac.waikato.cms.weka', name: 'weka-stable', version: '3.8.0'
 
     runtimeOnly files('src/main/resources')
-    implementation files('../lib/tools.jar')
 
     implementation 'com.opencsv:opencsv:5.4'
 }

@@ -66,6 +66,7 @@ class InvokeVirtual(val sig: MethodSignature): SyntheticInstruction() {
         val paramCount = sig.typeSignature.argumentTypes.size
         val parameters = frame.pop(paramCount).reversedArray()
         val selfref = frame.pop() as StackReference
+        validateReceiver(ctx, frame, selfref, parameters)
 
         // Get self + invoke lookup cls
         val self = ctx.heapArea.dereference(selfref) as ObjectType
@@ -90,38 +91,14 @@ class AllocateSymbolic(val type: TypeSignature): SyntheticInstruction() {
     }
 }
 
-class ValidateClassDependencies(val sig: ClassTypeSignature) : SyntheticInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: SyntheticExecutionFrame) {
-        val desc = ctx.descriptorLibrary.getDescriptor(sig)
-        val sigs = mutableSetOf<Signature>()
-
-        if (desc.superclass != null)
-            sigs.add(desc.superclass!!)
-
-        for (iface in desc.interfaces)
-            sigs.add(iface)
-
-        for ((id, field) in desc.fields)
-            sigs.add(field.type)
-
-        for ((key, method) in desc.methods) {
-            sigs.add(method.signature.typeSignature.returnType)
-
-            for (arg in method.signature.typeSignature.argumentTypes)
-                sigs.add(arg)
-
-            for (exception in method.exceptions)
-                sigs.add(exception)
-        }
-
-        validateSignatures(ctx, *sigs.toTypedArray())
-        if (ctx.config.loggingEnabled) println("Validated class ${sig}")
-    }
-}
-
 class AllocateClassType(val sig: ClassTypeSignature) : SyntheticInstruction() {
     override fun execute(ctx: ExecutionContext, frame: SyntheticExecutionFrame) {
         val desc = ctx.descriptorLibrary.getDescriptor(sig)
+
+        // Loaded first, so that they are initialised before this class
+        val supertypes = listOfNotNull(desc.superclass) + desc.interfaces
+        validateSignatures(ctx, *supertypes.toTypedArray())
+
         ctx.classArea.allocateClassType(ctx, desc)
     }
 }

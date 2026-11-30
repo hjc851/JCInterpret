@@ -1,6 +1,8 @@
 package jcinterpret.core.ctx.meta
 
 import jcinterpret.core.descriptors.ClassTypeDescriptor
+import jcinterpret.core.ctx.ExecutionContext
+import jcinterpret.core.trace.TraceRecord
 import jcinterpret.core.memory.heap.Field
 import jcinterpret.signature.MethodSignature
 import jcinterpret.signature.QualifiedMethodSignature
@@ -13,8 +15,10 @@ class ClassType(
     val staticMethods: MutableMap<String, Method>,
     val virtualMethods: MutableMap<String, Method>
 ) {
-    fun getStaticField(name: String, fieldType: TypeSignature): Field {
-        return staticFields[name]!!
+    fun getStaticField(ctx: ExecutionContext, name: String, fieldType: TypeSignature): Field = staticFields.getOrPut(name) {
+        val value = ctx.heapArea.allocateSymbolic(ctx, fieldType)
+        ctx.records.add(TraceRecord.DefaultStaticFieldValue(descriptor.signature, name, value))
+        Field(name, fieldType, value)
     }
 
     fun resolveStaticMethod(sig: MethodSignature): Method {
@@ -72,23 +76,5 @@ class ClassType(
         }
 
         return null
-    }
-
-    fun isAssignableTo(type: ClassType): Boolean {
-        if (this == type) return true
-
-        val superCls = descriptor.superclass?.let { classArea.getClass(it) }
-        if (superCls != null) {
-            val assignableToSuper = superCls.isAssignableTo(type)
-            if (assignableToSuper) return true
-        }
-
-        for (iface in descriptor.interfaces) {
-            val ifaceCls = classArea.getClass(iface)
-            val ifaceAssignable = ifaceCls.isAssignableTo(type)
-            if (ifaceAssignable) return true
-        }
-
-        return false
     }
 }

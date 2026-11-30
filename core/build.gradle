@@ -17,9 +17,7 @@ dependencies {
     implementation 'commons-io:commons-io:2.14.0'
 
     implementation 'org.ow2.asm:asm:9.10.1'
-
-//    implementation files("${System.properties['java.home']}/../lib/tools.jar")
-    implementation files('../lib/tools.jar')
+    implementation 'org.ow2.asm:asm-tree:9.10.1'
 
     testImplementation project(':testkit')
 }

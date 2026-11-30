@@ -6,7 +6,6 @@ import jcinterpret.core.ctx.frame.interpreted.*
 import jcinterpret.core.ctx.frame.synthetic.AllocateClassType
 import jcinterpret.core.ctx.frame.synthetic.SyntheticExecutionFrame
 import jcinterpret.core.ctx.frame.synthetic.SyntheticInstruction
-import jcinterpret.core.ctx.frame.synthetic.ValidateClassDependencies
 import jcinterpret.core.descriptors.ClassTypeDescriptor
 import jcinterpret.core.memory.heap.Field
 import jcinterpret.core.trace.TraceRecord
@@ -34,9 +33,6 @@ class ClassArea (
         val instructions = Stack<SyntheticInstruction>()
 
         for (sig in sigs)
-            instructions.push(ValidateClassDependencies(sig))
-
-        for (sig in sigs)
             instructions.push(AllocateClassType(sig))
 
         val frame = SyntheticExecutionFrame("LOADER ${sigs.joinToString(",")}", instructions, Stack())
@@ -56,8 +52,8 @@ class ClassArea (
             ?.toMap()
             ?: emptyMap()
 
-        val staticFieldDescriptors = cls.fields.values
-            .filter { it.isStatic }
+        // Static fields of other classes are created when first used
+        val staticFieldDescriptors = if (decl == null) emptyList() else cls.fields.values.filter { it.isStatic }
 
         val staticFields = staticFieldDescriptors
             .map {
@@ -119,32 +115,5 @@ class ClassArea (
 
         val classType = ClassType(this, cls, staticFields, staticMethods, instanceMethods)
         classes[cls.signature.toString()] = classType
-    }
-
-    fun castWillSucceed(from: TypeSignature, to: TypeSignature): Boolean {
-
-        if (from.toString() == to.toString()) return true
-
-        if (from is ClassTypeSignature && to is ClassTypeSignature) {
-
-            val fromCls = getClass(from)
-            val toCls = getClass(to)
-
-            return fromCls.isAssignableTo(toCls)
-        }
-
-        if (from is ClassTypeSignature && to is ArrayTypeSignature) {
-            return false
-        }
-
-        if (from is ArrayTypeSignature && to is ClassTypeSignature) {
-            return to.className == "java/lang/Object"
-        }
-
-        if (from is ArrayTypeSignature && to is ArrayTypeSignature) {
-            return to.toString() == "[Ljava/lang/Object"
-        }
-
-        TODO()
     }
 }

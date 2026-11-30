@@ -2,6 +2,8 @@ package jcinterpret.core.ctx.frame
 
 import jcinterpret.core.control.ClassAreaFault
 import jcinterpret.core.ctx.ExecutionContext
+import jcinterpret.core.memory.stack.ReferenceValue
+import jcinterpret.core.memory.stack.StackValue
 import jcinterpret.signature.*
 
 abstract class Instruction {
@@ -35,5 +37,18 @@ abstract class Instruction {
 
         if (unloaded.isNotEmpty())
             throw ClassAreaFault(unloaded)
+    }
+
+    /**
+     * Loads the class of the object being called, which may differ from the one named by the call.
+     * Must follow the operands being popped, and restores them if the call is to be retried.
+     */
+    protected fun validateReceiver(ctx: ExecutionContext, frame: ExecutionFrame, self: ReferenceValue, parameters: Array<StackValue>) {
+        val type = ctx.heapArea.dereference(self).lookupType
+        if (ctx.classArea.isClassLoaded(type)) return
+
+        frame.push(self)
+        parameters.forEach { frame.push(it) }
+        throw ClassAreaFault(setOf(type))
     }
 }

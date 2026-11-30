@@ -65,7 +65,6 @@ class ExecutionContext (
 
             } catch (e: ThrowException) {
                 val eobj = heapArea.dereference(e.ref)
-                val exceptCT = classArea.getClass(eobj.type as ClassTypeSignature)
 
                 ehandle@while (frames.isNotEmpty()) {
                     val frame = frames.peek()
@@ -79,8 +78,7 @@ class ExecutionContext (
                             while (frame.locals.scopes.size > escope.localDepth) frame.locals.scopes.pop()
 
                             for (handle in escope.handles) {
-                                val handleCT = classArea.getClass(handle.type)
-                                if (exceptCT.isAssignableTo(handleCT)) {
+                                if (descriptorLibrary.isAssignable(eobj.type, handle.type)) {
                                     frame.instructions.push(block_pop)
                                     frame.instructions.push(decode_stmt(handle.handle))
                                     frame.instructions.push(store(handle.name, handle.type))

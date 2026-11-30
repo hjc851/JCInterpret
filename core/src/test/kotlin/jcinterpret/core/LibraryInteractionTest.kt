@@ -36,12 +36,12 @@ class LibraryInteractionTest {
         records("collection", "java.util.List<String> l = new java.util.ArrayList<>(); l.add(\"x\"); r = l.size();",
             "Ljava/util/ArrayList;<init>()V", "Ljava/util/ArrayList;add(Ljava/lang/Object;)Z", "Ljava/util/ArrayList;size()I"),
         records("constructor with an argument", "new java.util.Scanner(System.in);",
-            "Ljava/util/Scanner;<init>(Ljava/io/InputStream;)V", fixedBy = RESOLUTION),
+            "Ljava/util/Scanner;<init>(Ljava/io/InputStream;)V"),
         records("constructor with a primitive argument", "new StringBuilder(5);",
-            "Ljava/lang/StringBuilder;<init>(I)V", fixedBy = RESOLUTION),
+            "Ljava/lang/StringBuilder;<init>(I)V"),
         records("inherited method", "new java.util.ArrayList<String>().containsAll(null);",
             "Ljava/util/ArrayList;<init>()V", "Ljava/util/AbstractCollection;containsAll(Ljava/util/Collection;)Z", fixedBy = ENGINE),
-        records("protected constructor", "new T2();", "Ljava/util/AbstractList;<init>()V", fixedBy = RESOLUTION,
+        records("protected constructor", "new T2();", "Ljava/util/AbstractList;<init>()V",
             types = "class T2 extends java.util.AbstractList<String> { T2() { super(); } public String get(int i) { return null; } public int size() { return 0; } }"),
         records("library class initialisers are not run", "Object o = java.time.Month.MAY;"),
         records("project constructors are not library calls", "new P();", "Ljava/lang/Object;<init>()V", fixedBy = ENGINE, types = "class P { }")
@@ -49,28 +49,28 @@ class LibraryInteractionTest {
 
     @TestFactory
     fun resolution() = listOf(
-        dynamicTest("the interpreter's own classes are not visible to programs", RESOLUTION) {
-            val resolved = jcinterpret.core.descriptors.DescriptorLibraryFactory.build(emptyList(), emptyList(), true)
+        dynamicTest("the interpreter's own classes are not visible to programs") {
+            val resolved = jcinterpret.core.descriptors.DescriptorLibraryFactory.build(emptyList(), emptyList())
                 .runCatching { getDescriptor(jcinterpret.signature.ClassTypeSignature("jcinterpret/core/ExecutionConfig")) }
             assertTrue(resolved.isFailure)
         },
-        dynamicTest("private members are described", RESOLUTION) {
-            val fields = jcinterpret.core.descriptors.DescriptorLibraryFactory.build(emptyList(), emptyList(), true)
+        dynamicTest("private members are described") {
+            val fields = jcinterpret.core.descriptors.DescriptorLibraryFactory.build(emptyList(), emptyList())
                 .getDescriptor(jcinterpret.signature.ClassTypeSignature("java/lang/String")).fields
             assertTrue("value" in fields)
         },
         dynamicTest("library methods resolve by signature") {
             val signature = jcinterpret.signature.SignatureParser("Ljava/lang/Math;abs(I)I").parseQualifiedMethodSignature()
-            val method = jcinterpret.core.descriptors.DescriptorLibraryFactory.build(emptyList(), emptyList(), true).getDescriptor(signature)
+            val method = jcinterpret.core.descriptors.DescriptorLibraryFactory.build(emptyList(), emptyList()).getDescriptor(signature)
             assertTrue(method.isStatic)
         },
-        dynamicTest("library archives can be opened", RESOLUTION) {
+        dynamicTest("library archives can be opened") {
             val jar = java.nio.file.Path.of(org.junit.jupiter.api.Test::class.java.protectionDomain.codeSource.location.toURI())
-            val type = jcinterpret.core.descriptors.DescriptorLibraryFactory.build(emptyList(), listOf(jar), true)
+            val type = jcinterpret.core.descriptors.DescriptorLibraryFactory.build(emptyList(), listOf(jar))
                 .getDescriptor(jcinterpret.signature.ClassTypeSignature("org/junit/jupiter/api/Test"))
             assertEquals("Lorg/junit/jupiter/api/Test;", type.signature.toString())
         },
-        dynamicTest("class loading does not consume the heap", RESOLUTION) {
+        dynamicTest("class loading does not consume the heap") {
             assertTrue(run("r = 1;").single().heapArea.storage.size < 100)
         }
     )

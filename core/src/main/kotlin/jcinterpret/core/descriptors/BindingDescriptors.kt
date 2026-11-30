@@ -20,6 +20,8 @@ class TypeBindingClassTypeDescriptor (
     override val innerclasses: List<ClassTypeSignature>
     override val enclosingMethod: QualifiedMethodSignature?
 
+    override val isInterface get() = binding.isInterface
+
     override val fields: Map<String, FieldDescriptor>
     override val methods: Map<String, MethodDescriptor>
 

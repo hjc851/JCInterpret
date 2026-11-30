@@ -12,5 +12,8 @@ data class ConfigDocument (
 
     val loggingEnabled: Boolean,
     val maxRecursiveCalls: Int,
-    val maxLoopExecutions: Int
+    val maxLoopExecutions: Int,
+
+    /** The JDK to resolve library classes against, or an `rt.jar`. Defaults to the running JDK. */
+    val jdkHome: String? = null
 )

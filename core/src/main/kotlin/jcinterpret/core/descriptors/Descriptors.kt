@@ -35,6 +35,8 @@ abstract class ClassTypeDescriptor: ReferenceTypeDescriptor() {
     abstract val superclass: ClassTypeSignature?
     abstract val interfaces: List<ClassTypeSignature>
 
+    open val isInterface: Boolean get() = false
+
     abstract val outerclass: ClassTypeSignature?
     abstract val innerclasses: List<ClassTypeSignature>
     abstract val enclosingMethod: QualifiedMethodSignature?

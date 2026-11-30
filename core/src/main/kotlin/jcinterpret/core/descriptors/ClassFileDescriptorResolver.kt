@@ -1,27 +1,20 @@
 package jcinterpret.core.descriptors
 
+import jcinterpret.parser.Jdk
 import jcinterpret.signature.ClassTypeSignature
 import jcinterpret.signature.QualifiedMethodSignature
 import java.nio.file.Path
 
 class ClassFileDescriptorResolver (
-    libs: List<Path>
+    private val classpaths: List<ClassPath>
 ): DescriptorResolver() {
 
-    private val classpath = ClassPath.build(libs)
-    private val cache = mutableMapOf<ClassTypeSignature, ClassTypeDescriptor>()
+    /** Resolves as a JVM would: classes of the JDK cannot be replaced by a library. */
+    constructor(libraries: List<Path>, jdk: Jdk = Jdk.running): this(listOf(ClassPath.of(jdk), ClassPath.of(libraries)))
 
-    override fun tryResolveDescriptor(sig: ClassTypeSignature): ClassTypeDescriptor? {
-        if (cache.containsKey(sig)) return cache[sig]
+    override fun tryResolveDescriptor(sig: ClassTypeSignature): ClassTypeDescriptor? =
+        classpaths.firstNotNullOfOrNull { it.tryResolve(sig.className) }
 
-        val cf = classpath.tryResolve(sig.className) ?: return null
-        val desc = ClassFileClassTypeDescriptor(cf)
-        cache[sig] = desc
-        return desc
-    }
-
-    override fun tryResolveDescriptor(sig: QualifiedMethodSignature): MethodDescriptor? {
-        val cls = tryResolveDescriptor(sig.declaringClassSignature) ?: return null
-        return cls.methods[sig.methodSignature.toString()]
-    }
+    override fun tryResolveDescriptor(sig: QualifiedMethodSignature): MethodDescriptor? =
+        tryResolveDescriptor(sig.declaringClassSignature)?.methods?.get(sig.methodSignature.toString())
 }
