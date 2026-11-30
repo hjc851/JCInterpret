@@ -2,113 +2,120 @@ package jcinterpret.core.ctx.meta
 
 import jcinterpret.core.control.UnsupportedLanguageFeature
 import jcinterpret.core.ctx.ExecutionContext
-import jcinterpret.core.ctx.frame.interpreted.*
+import jcinterpret.core.ctx.frame.ExecutionFrame
+import jcinterpret.core.ctx.frame.MethodBoundExecutionFrame
+import jcinterpret.core.ctx.frame.interpreted.Construction
+import jcinterpret.core.ctx.frame.interpreted.Functions
+import jcinterpret.core.ctx.frame.interpreted.InterpretedExecutionFrame
+import jcinterpret.core.ctx.frame.interpreted.decode_stmt
 import jcinterpret.core.descriptors.ClassFileMethodDescriptor
+import jcinterpret.core.descriptors.MethodBindingMethodDescriptor
 import jcinterpret.core.descriptors.MethodDescriptor
+import jcinterpret.core.memory.heap.FunctionObject
 import jcinterpret.core.memory.stack.ReferenceValue
 import jcinterpret.core.memory.stack.StackValue
 import jcinterpret.core.trace.TraceRecord
+import jcinterpret.signature.ClassTypeSignature
 import jcinterpret.signature.PrimitiveTypeSignature
 import jcinterpret.signature.QualifiedMethodSignature
 import org.eclipse.jdt.core.dom.MethodDeclaration
-import org.eclipse.jdt.core.dom.SingleVariableDeclaration
-import java.util.*
 
 abstract class Method(val desc: MethodDescriptor) {
 
     val sig: QualifiedMethodSignature
         get() = desc.qualifiedSignature
 
+    /** Whether calling this runs code of the program, rather than being recorded as a library call. */
+    abstract val isProvided: Boolean
+
     abstract fun invoke(ctx: ExecutionContext, selfRef: ReferenceValue?, params: Array<StackValue>)
-}
 
-class ProjectBytecodeMethod(desc: ClassFileMethodDescriptor): Method(desc) {
-    override fun invoke(ctx: ExecutionContext, selfRef: ReferenceValue?, params: Array<StackValue>) {
-        throw UnsupportedLanguageFeature("Bytecode is not interpreted: $sig")
-    }
-}
-
-class InterpretedMethod(desc: MethodDescriptor, val decl: MethodDeclaration): Method(desc) {
-    override fun invoke(ctx: ExecutionContext, selfRef: ReferenceValue?, params: Array<StackValue>) {
-
-        val instructions = Stack<InterpretedInstruction>()
-        val operands = Stack<StackValue>()
-        val locals = Locals()
-        val exceptionScopes = Stack<ExceptionScope>()
-        val breakScopes = Stack<BreakScope>()
-        val continueScopes = Stack<ContinueScope>()
-
-        if (!desc.isStatic) {
-            val thistype = ctx.descriptorLibrary.getDescriptor(sig.declaringClassSignature)
-            locals.allocate("this", thistype)
-            locals.assign("this", selfRef!!)
-        }
-
-        for (i in 0 until params.size) {
-            val declaredParameter = decl.parameters()[i] as SingleVariableDeclaration
-            val name = declaredParameter.name.identifier
-
-            val ptype = sig.methodSignature.typeSignature.argumentTypes[i]
-            val param = params[i]
-
-            val pdesc = ctx.descriptorLibrary.getDescriptor(ptype)
-            locals.allocate(name, pdesc)
-            locals.assign(name, param)
-        }
-
-        instructions.push(decode_stmt(decl.body))
-
-        val callCount = ctx.countMethodOccurenceInCallStack(sig)
+    /** Records a call without following it, making up a result of the right type. */
+    protected fun invokeOpaquely(ctx: ExecutionContext, selfRef: ReferenceValue?, params: Array<StackValue>) {
         val returnType = sig.methodSignature.typeSignature.returnType
-        if (callCount > ctx.config.maxRecursiveCalls || ctx.config.allMethodCoverage == true) {
-            val result: StackValue?
 
-            if (returnType != PrimitiveTypeSignature.VOID) {
-                val signature = desc.qualifiedSignature
-                val declaringClass = signature.declaringClassSignature
-
-                result = if (selfRef != null && declaringClass == returnType) selfRef
-                else ctx.heapArea.allocateSymbolic(ctx, returnType)
-            } else {
-                result = null
-            }
-
-            if (result != null) {
-                ctx.currentFrame.push(result)
-                ctx.records.add(TraceRecord.SynthesisedReturnValue(desc.qualifiedSignature, result))
-            }
-
-            if (desc.isStatic) ctx.records.add(TraceRecord.StaticLibraryMethodCall(desc.qualifiedSignature, params, result))
-            else ctx.records.add(TraceRecord.InstanceLibraryMethodCall(desc.qualifiedSignature, selfRef!!, params, result))
-        } else {
-            val frame = InterpretedExecutionFrame(instructions, operands, locals, exceptionScopes, breakScopes, continueScopes, desc.qualifiedSignature)
-            ctx.frames.push(frame)
-        }
-    }
-}
-
-class OpaqueMethod(desc: MethodDescriptor): Method(desc) {
-    override fun invoke(ctx: ExecutionContext, selfRef: ReferenceValue?, params: Array<StackValue>) {
-
-        val returnType = desc.signature.typeSignature.returnType
-        val result: StackValue?
-
-        if (returnType != PrimitiveTypeSignature.VOID) {
-            val signature = desc.qualifiedSignature
-            val declaringClass = signature.declaringClassSignature
-
-            result = if (selfRef != null && declaringClass == returnType) selfRef
-            else ctx.heapArea.allocateSymbolic(ctx, returnType)
-        } else {
-            result = null
+        val result: StackValue? = when {
+            returnType == PrimitiveTypeSignature.VOID -> null
+            // Assume a fluent interface
+            selfRef != null && sig.declaringClassSignature == returnType -> selfRef
+            else -> ctx.heapArea.allocateSymbolic(ctx, returnType)
         }
 
         if (result != null) {
             ctx.currentFrame.push(result)
-            ctx.records.add(TraceRecord.SynthesisedReturnValue(desc.qualifiedSignature, result))
+            ctx.records.add(TraceRecord.SynthesisedReturnValue(sig, result))
         }
 
-        if (desc.isStatic) ctx.records.add(TraceRecord.StaticLibraryMethodCall(desc.qualifiedSignature, params, result))
-        else ctx.records.add(TraceRecord.InstanceLibraryMethodCall(desc.qualifiedSignature, selfRef!!, params, result))
+        // The constructor of Object does nothing, and would be recorded for every object
+        if (sig.declaringClassSignature == ClassTypeSignature.OBJECT && sig.methodSignature.name == "<init>") return
+
+        if (desc.isStatic) ctx.records.add(TraceRecord.StaticLibraryMethodCall(sig, params, result))
+        else ctx.records.add(TraceRecord.InstanceLibraryMethodCall(sig, selfRef!!, params, result))
     }
 }
+
+/** A method whose code belongs to the program. */
+abstract class ProvidedMethod(desc: MethodDescriptor): Method(desc) {
+    override val isProvided get() = true
+
+    override fun invoke(ctx: ExecutionContext, selfRef: ReferenceValue?, params: Array<StackValue>) {
+        val tooDeep = ctx.countMethodOccurenceInCallStack(sig) > ctx.config.maxRecursiveCalls
+        val notEntry = ctx.config.allMethodCoverage && ctx.frames.any { it is MethodBoundExecutionFrame && !it.isInitialiser }
+
+        if (tooDeep) ctx.records.add(TraceRecord.Truncated("Recursion of $sig"))
+
+        if (tooDeep || notEntry) invokeOpaquely(ctx, selfRef, params)
+        else enter(ctx, selfRef, params)
+    }
+
+    protected abstract fun enter(ctx: ExecutionContext, selfRef: ReferenceValue?, params: Array<StackValue>)
+}
+
+class ProjectBytecodeMethod(desc: ClassFileMethodDescriptor): ProvidedMethod(desc) {
+    override fun enter(ctx: ExecutionContext, selfRef: ReferenceValue?, params: Array<StackValue>) {
+        ctx.frames.push(frame(ctx, selfRef, params))
+    }
+
+    fun frame(ctx: ExecutionContext, selfRef: ReferenceValue?, params: Array<StackValue>): ExecutionFrame =
+        throw UnsupportedLanguageFeature("Bytecode is not interpreted: $sig")
+}
+
+class InterpretedMethod(desc: MethodDescriptor, val decl: MethodDeclaration): ProvidedMethod(desc) {
+    override fun enter(ctx: ExecutionContext, selfRef: ReferenceValue?, params: Array<StackValue>) {
+        val frame = InterpretedExecutionFrame(sig)
+        if (selfRef != null) frame.declare(ctx, "this", sig.declaringClassSignature, selfRef)
+        frame.declareParameters(ctx, decl.parameters(), params)
+        frame.instructions.push(decode_stmt(decl.body))
+        ctx.frames.push(frame)
+    }
+}
+
+/** A constructor, which need not have been written out. */
+class InterpretedConstructor(desc: MethodBindingMethodDescriptor, val decl: MethodDeclaration?): ProvidedMethod(desc) {
+    override fun enter(ctx: ExecutionContext, selfRef: ReferenceValue?, params: Array<StackValue>) {
+        val type = (desc as MethodBindingMethodDescriptor).binding.declaringClass.typeDeclaration
+        ctx.frames.push(Construction.constructorFrame(ctx, sig, type, decl, selfRef!!, params))
+    }
+}
+
+class OpaqueMethod(desc: MethodDescriptor): Method(desc) {
+    override val isProvided get() = false
+
+    override fun invoke(ctx: ExecutionContext, selfRef: ReferenceValue?, params: Array<StackValue>) {
+        val self = selfRef?.let { ctx.heapArea.peek(it) }
+        if (self is FunctionObject && desc.isAbstract) Functions.invoke(ctx, self, sig, params)
+        else invokeOpaquely(ctx, selfRef, params)
+    }
+}
+
+/** A method whose behaviour is built into the interpreter. Falls back to being opaque. */
+class IntrinsicMethod(desc: MethodDescriptor, val body: Intrinsic): Method(desc) {
+    override val isProvided get() = false
+
+    override fun invoke(ctx: ExecutionContext, selfRef: ReferenceValue?, params: Array<StackValue>) {
+        if (!body(ctx, selfRef, params)) invokeOpaquely(ctx, selfRef, params)
+    }
+}
+
+/** Pushes the result, if the method has one. Returns false if it cannot say what the result is. */
+typealias Intrinsic = (ctx: ExecutionContext, self: ReferenceValue?, params: Array<StackValue>) -> Boolean

@@ -1,22 +1,35 @@
 package jcinterpret.core
 
 import jcinterpret.core.ctx.ExecutionContext
+import jcinterpret.core.ctx.ExecutionContextCloner
 import jcinterpret.core.trace.ExecutionTrace
 
-class JavaConcolicInterpreter internal constructor (
-    private val contexts: MutableList<ExecutionContext>
-) {
-    internal fun addContext(ctx: ExecutionContext) = contexts.add(ctx)
+class JavaConcolicInterpreter internal constructor () {
+    private val pending = ArrayDeque<ExecutionContext>()
+    private var paths = 0
+
+    /** Whether there were more paths than [ExecutionConfig.maxPaths], so that some are missing. */
+    var budgetExhausted = false
+        private set
+
+    internal fun addContext(ctx: ExecutionContext) {
+        pending.addLast(ctx)
+        paths++
+    }
+
+    /** A copy of a path to explore separately, or null if there are too many already. */
+    internal fun fork(ctx: ExecutionContext): ExecutionContext? {
+        if (paths >= ctx.config.maxPaths) {
+            budgetExhausted = true
+            return null
+        }
+
+        return ExecutionContextCloner.clone(ctx).also { addContext(it) }
+    }
 
     fun execute(): List<ExecutionTrace> {
         val traces = mutableListOf<ExecutionTrace>()
-        while (contexts.isNotEmpty()) {
-            if (contexts.size > 500) return traces // throw TooManyContextsException("Too many contexts")
-            val ctx = contexts.removeAt(0)
-//            println("\t\tContexts remaining: ${contexts.size}, Traces produced: ${traces.size}")
-            val trace = ctx.execute()
-            traces.add(trace)
-        }
+        while (pending.isNotEmpty()) traces.add(pending.removeFirst().execute())
         return traces
     }
 }

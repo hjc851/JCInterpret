@@ -4,17 +4,16 @@ import jcinterpret.core.ExecutionConfig
 import jcinterpret.core.JavaConcolicInterpreter
 import jcinterpret.core.JavaConcolicInterpreterFactory
 import jcinterpret.core.bytecode.BytecodeLibrary
-import jcinterpret.core.control.ClassAreaFault
-import jcinterpret.core.control.HaltException
-import jcinterpret.core.control.ReturnException
-import jcinterpret.core.control.ThrowException
+import jcinterpret.core.control.*
 import jcinterpret.core.ctx.frame.ExecutionFrame
 import jcinterpret.core.ctx.frame.MethodBoundExecutionFrame
-import jcinterpret.core.ctx.frame.interpreted.*
+import jcinterpret.core.ctx.frame.interpreted.Construction
 import jcinterpret.core.ctx.meta.ClassArea
 import jcinterpret.core.ctx.meta.HeapArea
 import jcinterpret.core.ctx.meta.NativeArea
 import jcinterpret.core.descriptors.DescriptorLibrary
+import jcinterpret.core.memory.stack.ReferenceValue
+import jcinterpret.core.memory.stack.StackValue
 import jcinterpret.core.source.SourceLibrary
 import jcinterpret.core.trace.ExecutionTrace
 import jcinterpret.core.trace.TraceRecord
@@ -33,7 +32,9 @@ class ExecutionContext (
     val classArea: ClassArea,
     val nativeArea: NativeArea,
     val frames: Stack<ExecutionFrame>,
-    val config: ExecutionConfig
+    val config: ExecutionConfig,
+    val conditions: PathConditions = PathConditions(),
+    var instructionCount: Int = 0
 ) {
     val currentFrame: ExecutionFrame
         get() = frames.peek()
@@ -48,9 +49,14 @@ class ExecutionContext (
         execution@ while (frames.isNotEmpty()) {
             val currentFrame = this.currentFrame
 
-            if (lastFrame != currentFrame) {
+            if (lastFrame !== currentFrame) {
                 if (config.loggingEnabled) println("Frame: $currentFrame")
                 lastFrame = currentFrame
+            }
+
+            if (instructionCount++ >= config.maxInstructions) {
+                records.add(TraceRecord.Truncated("Instruction limit"))
+                break@execution
             }
 
             try {
@@ -58,46 +64,15 @@ class ExecutionContext (
 
             } catch (e: ReturnException) {
                 if (config.loggingEnabled) println("Returning from $currentFrame")
-                val ret = e.value
                 frames.pop()
-                if (ret != null && frames.isNotEmpty())
-                    frames.peek().push(ret)
+                if (e.value != null && frames.isNotEmpty())
+                    frames.peek().push(e.value)
 
             } catch (e: ThrowException) {
-                val eobj = heapArea.dereference(e.ref)
+                raise(e.ref)
 
-                ehandle@while (frames.isNotEmpty()) {
-                    val frame = frames.peek()
-
-                    if (frame is InterpretedExecutionFrame) {
-                        while (frame.exceptions.isNotEmpty()) {
-                            val escope = frame.exceptions.pop()
-
-                            while (frame.instructions.size > escope.instructionSize) frame.instructions.pop()
-                            while (frame.operands.size > escope.operandsSize) frame.operands.pop()
-                            while (frame.locals.scopes.size > escope.localDepth) frame.locals.scopes.pop()
-
-                            for (handle in escope.handles) {
-                                if (descriptorLibrary.isAssignable(eobj.type, handle.type)) {
-                                    frame.instructions.push(block_pop)
-                                    frame.instructions.push(decode_stmt(handle.handle))
-                                    frame.instructions.push(store(handle.name, handle.type))
-                                    frame.instructions.push(push(e.ref))
-                                    frame.instructions.push(allocate(handle.name, handle.type))
-                                    frame.instructions.push(block_push)
-                                    break@ehandle
-                                }
-                            }
-                        }
-                    }
-
-                    frames.pop()
-                }
-
-                if (frames.isEmpty()) {
-                    records.add(TraceRecord.UncaughtException(eobj.type as ClassTypeSignature))
-                    break@execution
-                }
+            } catch (e: JavaFault) {
+                raise(heapArea.allocateObject(this, ClassTypeSignature(e.type)).ref())
 
             } catch (e: HaltException) {
                 records.add(TraceRecord.Halt(e.msg))
@@ -105,12 +80,11 @@ class ExecutionContext (
 
             } catch (e: ClassAreaFault) {
                 if (config.loggingEnabled) println("Class area fault ${e.sigs}")
+                frames.push(classArea.buildClassLoaderFrame(e.sigs))
 
-                val frame = classArea.buildClassLoaderFrame(e.sigs)
-                frames.push(frame)
-            } catch (e: ArithmeticException) {
-                records.add(TraceRecord.Halt(e.localizedMessage))
-                break@execution
+            } catch (e: InitialisationFault) {
+                for (type in e.types)
+                    Construction.initialiserFrame(this, type)?.let { frames.push(it) }
             }
         }
 
@@ -118,39 +92,56 @@ class ExecutionContext (
         return ExecutionTrace(records, heapArea)
     }
 
+    /** Leaves frames until one of them handles the exception. */
+    private fun raise(exception: ReferenceValue) {
+        val type = heapArea.peek(exception).type as ClassTypeSignature
+
+        while (frames.isNotEmpty()) {
+            if (frames.peek().handle(this, exception)) return
+            frames.pop()
+        }
+
+        records.add(TraceRecord.UncaughtException(type))
+    }
+
     //
-    //  Cloning
+    //  Branching
     //
 
-    fun fork(handle: (ExecutionContext) -> Unit) {
-        val newContext = ExecutionContextCloner.clone(this)
-        interpreter.addContext(newContext)
-        handle(newContext)
-        if (config.loggingEnabled) println("FORK")
+    /**
+     * Continues with [then] or [otherwise], or with both on separate paths if [condition] could go
+     * either way. Must be the last thing an instruction does, as a path resumes after it.
+     */
+    fun branch(condition: StackValue, then: (ExecutionContext) -> Unit, otherwise: (ExecutionContext) -> Unit) {
+        when (conditions.known(condition)) {
+            true -> then(this)
+            false -> otherwise(this)
+            null -> {
+                val other = interpreter.fork(this)
+                if (config.loggingEnabled) println("FORK")
+
+                if (other != null) {
+                    other.assume(condition, false)
+                    otherwise(other)
+                }
+
+                assume(condition, true)
+                then(this)
+            }
+        }
+    }
+
+    private fun assume(condition: StackValue, truth: Boolean) {
+        records.add(TraceRecord.Assertion(condition, truth))
+        conditions.learn(condition, truth, this)
     }
 
     //
     //  Introspection
     //
 
-    fun methodIsInCallStack(method: QualifiedMethodSignature): Boolean {
-        val sig = method.toString()
-        for (frame in frames)
-            if (frame is MethodBoundExecutionFrame)
-                if (frame.method == method)
-                    return true
+    fun methodIsInCallStack(method: QualifiedMethodSignature): Boolean = countMethodOccurenceInCallStack(method) > 0
 
-        return false
-    }
-
-    fun countMethodOccurenceInCallStack(method: QualifiedMethodSignature): Int {
-        var counter = 0
-
-        for (frame in frames)
-            if (frame is MethodBoundExecutionFrame)
-                if (frame.method == method)
-                    counter++
-
-        return counter
-    }
+    fun countMethodOccurenceInCallStack(method: QualifiedMethodSignature): Int =
+        frames.count { it is MethodBoundExecutionFrame && it.method == method }
 }

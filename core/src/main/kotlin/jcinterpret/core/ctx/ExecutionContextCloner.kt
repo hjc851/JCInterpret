@@ -34,16 +34,14 @@ object ExecutionContextCloner {
             classArea,
             nativeArea,
             frames,
-            oldCtx.config
+            oldCtx.config,
+            oldCtx.conditions.copy(),
+            oldCtx.instructionCount
         )
     }
 
     fun clone(oldHeap: HeapArea): HeapArea {
-        val counter = (oldHeap.currentId())
-        val storage = oldHeap.storage.map { it.key to clone(it.value) }.toMap().toMutableMap()
-        val literalRefs = oldHeap.literalRefs.toMutableMap()
-
-        return HeapArea(counter, storage, literalRefs)
+        return oldHeap.copy(oldHeap.storage.mapValuesTo(mutableMapOf()) { clone(it.value) })
     }
 
     fun clone(value: HeapValue): HeapValue {
@@ -57,6 +55,17 @@ object ExecutionContextCloner {
                     value.fields.map {
                         it.key to Field(it.value.name, it.value.type, it.value.value)
                     }.toMap().toMutableMap()
+                )
+            }
+
+            FunctionObject::class.java -> {
+                (value as FunctionObject)
+                FunctionObject (
+                    value.id,
+                    value.type as ClassTypeSignature,
+                    value.fields.mapValuesTo(mutableMapOf()) { it.value.copy() },
+                    value.implementation,
+                    value.captures
                 )
             }
 
@@ -77,7 +86,9 @@ object ExecutionContextCloner {
                     value.id,
                     value.type as ArrayTypeSignature,
                     value.storage.toMutableMap(),
-                    value.size
+                    value.size,
+                    value.zeroed,
+                    value.elementSizes
                 )
             }
 
@@ -128,7 +139,7 @@ object ExecutionContextCloner {
         val staticMethods = ct.staticMethods.toMutableMap()
         val virtualMethods = ct.virtualMethods.toMutableMap()
 
-        return ClassType(ca, desc, staticFields, staticMethods, virtualMethods)
+        return ClassType(ca, desc, staticFields, staticMethods, virtualMethods, ct.initialised)
     }
 
     fun clone(oldFrames: Stack<ExecutionFrame>): Stack<ExecutionFrame> {
@@ -152,13 +163,11 @@ object ExecutionContextCloner {
 
             is InterpretedExecutionFrame -> {
                 InterpretedExecutionFrame (
+                    oldFrame.method,
                     oldFrame.instructions.clone() as Stack<InterpretedInstruction>,
                     oldFrame.operands.clone() as Stack<StackValue>,
                     clone(oldFrame.locals),
-                    oldFrame.exceptions.clone() as Stack<ExceptionScope>,
-                    oldFrame.breaks.clone() as Stack<BreakScope>,
-                    oldFrame.continues.clone() as Stack<ContinueScope>,
-                    oldFrame.method
+                    oldFrame.control.clone() as Stack<ControlScope>
                 )
             }
 

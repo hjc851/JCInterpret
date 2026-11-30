@@ -1,33 +1,25 @@
 package jcinterpret.core.ctx.meta
 
 import jcinterpret.core.JavaConcolicInterpreterFactory
+import jcinterpret.core.control.InitialisationFault
 import jcinterpret.core.ctx.ExecutionContext
-import jcinterpret.core.ctx.frame.interpreted.*
+import jcinterpret.core.ctx.frame.interpreted.Construction
 import jcinterpret.core.ctx.frame.synthetic.AllocateClassType
 import jcinterpret.core.ctx.frame.synthetic.SyntheticExecutionFrame
 import jcinterpret.core.ctx.frame.synthetic.SyntheticInstruction
-import jcinterpret.core.descriptors.ClassTypeDescriptor
+import jcinterpret.core.descriptors.*
 import jcinterpret.core.memory.heap.Field
-import jcinterpret.core.trace.TraceRecord
-import jcinterpret.signature.*
-import org.eclipse.jdt.core.dom.TypeDeclaration
-import org.eclipse.jdt.core.dom.VariableDeclaration
-import java.lang.reflect.Modifier
+import jcinterpret.signature.ClassTypeSignature
 import java.util.*
 
 class ClassArea (
     val mode: JavaConcolicInterpreterFactory.ExecutionMode,
     val classes: MutableMap<String, ClassType>
 ) {
-    fun isClassLoaded(sig: ClassTypeSignature): Boolean = isClassLoaded(sig.toString())
-    fun isClassLoaded(sig: String): Boolean = classes.containsKey(sig)
+    fun isClassLoaded(sig: ClassTypeSignature): Boolean = classes.containsKey(sig.toString())
 
-    fun getClass(sig: ClassTypeSignature): ClassType = getClass(sig.toString())
-    fun getClass(lookupType: String): ClassType = try {
-        classes[lookupType]!!
-    } catch (e: Exception) {
-        throw e
-    }
+    fun getClass(sig: ClassTypeSignature): ClassType = classes[sig.toString()]
+        ?: throw IllegalStateException("Class $sig is not loaded")
 
     fun buildClassLoaderFrame(sigs: Set<ClassTypeSignature>): SyntheticExecutionFrame {
         val instructions = Stack<SyntheticInstruction>()
@@ -35,85 +27,51 @@ class ClassArea (
         for (sig in sigs)
             instructions.push(AllocateClassType(sig))
 
-        val frame = SyntheticExecutionFrame("LOADER ${sigs.joinToString(",")}", instructions, Stack())
-        return frame
+        return SyntheticExecutionFrame("LOADER ${sigs.joinToString(",")}", instructions, Stack())
     }
+
+    private fun isProject(ctx: ExecutionContext, type: ClassTypeSignature) =
+        ctx.sourceLibrary.isDeclared(type) || ctx.bytecodeLibrary.isDeclared(type)
 
     fun allocateClassType(ctx: ExecutionContext, cls: ClassTypeDescriptor) {
         if (isClassLoaded(cls.signature))
             return
 
-        val decl = ctx.sourceLibrary.getDeclaration(cls.signature) as? TypeDeclaration?
+        val project = isProject(ctx, cls.signature)
+        val staticFields = mutableMapOf<String, Field>()
 
-        val staticFieldInitializers = decl?.fields
-            ?.filter { Modifier.isStatic(it.modifiers) }
-            ?.flatMap { it.fragments() }
-            ?.map { (it as VariableDeclaration).name.identifier to it.initializer }
-            ?.toMap()
-            ?: emptyMap()
+        if (project) for (field in cls.fields.values.filter { it.isStatic }) {
+            val constant = field.constant?.let { Construction.constant(ctx, it, field.type) }
+            staticFields[field.name] = Field(field.name, field.type, constant ?: ctx.descriptorLibrary.getDescriptor(field.type).defaultValue)
+        }
 
-        // Static fields of other classes are created when first used
-        val staticFieldDescriptors = if (decl == null) emptyList() else cls.fields.values.filter { it.isStatic }
+        val (static, virtual) = cls.methods.values.map { MethodFactory.build(ctx, it) }.partition { it.desc.isStatic }
 
-        val staticFields = staticFieldDescriptors
-            .map {
-                val field = Field(it.name, it.type, ctx.descriptorLibrary.getDescriptor(it.type).defaultValue)
-                return@map it.name to field
-            }.toMap().toMutableMap()
+        val virtualMethods = virtual.associateBy { it.desc.signature.toString() }.toMutableMap()
+        for (method in virtual)
+            for (overridden in (method.desc as? MethodBindingMethodDescriptor)?.overridden.orEmpty())
+                virtualMethods.putIfAbsent(overridden, method)
 
-        val instructions = Stack<InterpretedInstruction>()
+        classes[cls.signature.toString()] = ClassType (
+            this, cls, staticFields, static.associateBy { it.desc.signature.toString() }.toMutableMap(), virtualMethods, !project
+        )
+    }
 
-        staticFieldDescriptors.reversed()
-            .forEach {
+    /** Arranges for static initialisers to be run, before the current instruction is retried. */
+    fun requireInitialised(type: ClassTypeSignature) {
+        val uninitialised = mutableListOf<ClassTypeSignature>()
+        var current: ClassTypeSignature? = type
 
-            val initialiser = staticFieldInitializers[it.name]
-
-            if (initialiser != null) {
-
-                instructions.push(stat_put(cls.signature, it.name, it.type))
-                instructions.push(decode_expr(initialiser))
-
-            } else {
-                val field = staticFields[it.name]!!
-                field.value = ctx.heapArea.allocateSymbolic(ctx, it.type)
-                ctx.records.add(TraceRecord.DefaultStaticFieldValue(cls.signature, field.name, field.value))
+        while (current != null) {
+            val cls = getClass(current)
+            if (!cls.initialised) {
+                cls.initialised = true
+                uninitialised.add(current)
             }
+            // Initialising an interface does not initialise those it extends
+            current = if (cls.descriptor.isInterface) null else cls.descriptor.superclass
         }
 
-        if (instructions.isNotEmpty()) {
-            val frame = InterpretedExecutionFrame (
-                instructions,
-                Stack(),
-                Locals(),
-                Stack(),
-                Stack(),
-                Stack(),
-                QualifiedMethodSignature(
-                    cls.signature,
-                    MethodSignature(
-                        "<clinit>",
-                        MethodTypeSignature(
-                            emptyArray(),
-                            PrimitiveTypeSignature.VOID
-                        )
-                    )
-                )
-            )
-
-            ctx.frames.push(frame)
-        }
-
-        val staticMethods = cls.methods.values
-            .filter { it.isStatic }
-            .map { it.signature.toString() to MethodFactory.build(ctx, it) }
-            .toMap().toMutableMap()
-
-        val instanceMethods = cls.methods.values
-            .filter { !it.isStatic }
-            .map { it.signature.toString() to MethodFactory.build(ctx, it) }
-            .toMap().toMutableMap()
-
-        val classType = ClassType(this, cls, staticFields, staticMethods, instanceMethods)
-        classes[cls.signature.toString()] = classType
+        if (uninitialised.isNotEmpty()) throw InitialisationFault(uninitialised)
     }
 }

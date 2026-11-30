@@ -7,42 +7,27 @@ import java.util.*
 class Locals (
     val scopes: Stack<Scope> = Stack()
 ) {
-
     init {
         if (scopes.isEmpty()) scopes.push(Scope(null))
     }
 
-    val currentScope: Scope
+    private val currentScope: Scope
         get() = scopes.peek()
 
-    fun allocate(name: String, type: TypeDescriptor) {
-        currentScope.allocate(name, type)
-    }
+    fun allocate(name: String, type: TypeDescriptor) = currentScope.allocate(name, type)
 
     fun assign(name: String, value: StackValue) {
-        currentScope.assign(name, value)
+        val local = currentScope.find(name) ?: throw IllegalStateException("Variable $name is not allocated")
+        local.value = value
     }
 
-    fun resolve(name: String): StackValue {
-        try {
-            return currentScope.resolve(name)
-        } catch (e: Exception) {
-            throw e
-        }
-    }
+    fun resolve(name: String): StackValue =
+        find(name) ?: throw IllegalStateException("Variable $name is not allocated")
 
-    fun typeOf(name: String): TypeDescriptor {
-        for (scope in scopes.reversed()) {
-            if (scope.storage.containsKey(name))
-                return scope.storage[name]!!.type
-        }
-
-        throw IllegalArgumentException("Field $name not allocated in scope")
-    }
+    fun find(name: String): StackValue? = currentScope.find(name)?.value
 
     fun push() {
-        val newScope = Scope(currentScope)
-        scopes.push(newScope)
+        scopes.push(Scope(currentScope))
     }
 
     fun pop() {
@@ -59,23 +44,6 @@ class Locals (
             storage[name] = Local(name, type, type.defaultValue)
         }
 
-        fun assign(name: String, value: StackValue) {
-            if (storage.containsKey(name)) {
-                storage[name]!!.value = value
-            } else if (parent != null) {
-                parent.assign(name, value)
-            } else {
-                throw IllegalArgumentException("Field $name not allocated in scope")
-            }
-        }
-
-        fun resolve(name: String): StackValue {
-            try {
-                return storage[name]?.value ?: parent?.resolve(name)
-                ?: throw IllegalStateException("Unallocated Reference: $name")
-            } catch (e: Exception) {
-                throw e
-            }
-        }
+        fun find(name: String): Local? = storage[name] ?: parent?.find(name)
     }
 }

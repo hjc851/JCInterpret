@@ -40,11 +40,11 @@ class LibraryInteractionTest {
         records("constructor with a primitive argument", "new StringBuilder(5);",
             "Ljava/lang/StringBuilder;<init>(I)V"),
         records("inherited method", "new java.util.ArrayList<String>().containsAll(null);",
-            "Ljava/util/ArrayList;<init>()V", "Ljava/util/AbstractCollection;containsAll(Ljava/util/Collection;)Z", fixedBy = ENGINE),
+            "Ljava/util/ArrayList;<init>()V", "Ljava/util/AbstractCollection;containsAll(Ljava/util/Collection;)Z"),
         records("protected constructor", "new T2();", "Ljava/util/AbstractList;<init>()V",
             types = "class T2 extends java.util.AbstractList<String> { T2() { super(); } public String get(int i) { return null; } public int size() { return 0; } }"),
         records("library class initialisers are not run", "Object o = java.time.Month.MAY;"),
-        records("project constructors are not library calls", "new P();", "Ljava/lang/Object;<init>()V", fixedBy = ENGINE, types = "class P { }")
+        records("project constructors are not library calls", "new P();", types = "class P { }")
     )
 
     @TestFactory
@@ -84,23 +84,23 @@ class LibraryInteractionTest {
     fun recordedOperators() = listOf(
         operators("add", "int x = 1; r = x + 2;", BinaryOperator.ADD),
         operators("and", "int x = 1; r = x & 2;", BinaryOperator.AND),
-        operators("or", "int x = 1; r = x | 2;", BinaryOperator.OR, ENGINE),
-        operators("xor", "int x = 1; r = x ^ 2;", BinaryOperator.XOR, ENGINE),
-        operators("shift", "int x = 1; r = x << 2;", BinaryOperator.LSHIFT, ENGINE)
+        operators("or", "int x = 1; r = x | 2;", BinaryOperator.OR),
+        operators("xor", "int x = 1; r = x ^ 2;", BinaryOperator.XOR),
+        operators("shift", "int x = 1; r = x << 2;", BinaryOperator.LSHIFT)
     )
 
     @TestFactory
     fun symbolicResults() = listOf(
-        dynamicTest("null comparison of a library result forks", ENGINE) {
+        dynamicTest("null comparison of a library result forks") {
             assertEquals(2, run("String s = System.getProperty(\"x\"); if (s == null) r = 1; else r = 2;").size)
         },
-        dynamicTest("null comparison of a parameter forks", ENGINE) {
+        dynamicTest("null comparison of a parameter forks") {
             assertEquals(2, run("if (a == null) r = 1; else r = 2;").size)
         },
         dynamicTest("null comparison of a new object does not fork") {
             assertEquals(1, run("Object o = new Object(); if (o == null) r = 1; else r = 2;").size)
         },
-        dynamicTest("array reads are recorded", ENGINE) {
+        dynamicTest("array reads are recorded") {
             val records = run("int[] x = {1, 2}; r = x[1];").single().records
             assertEquals(1, records.filterIsInstance<TraceRecord.ArrayMemberGet>().size)
         }
@@ -108,7 +108,7 @@ class LibraryInteractionTest {
 
     @TestFactory
     fun configuration() = listOf(
-        dynamicTest("all-methods mode runs the entry point", ENGINE) {
+        dynamicTest("all-methods mode runs the entry point") {
             val records = run("r = f();", members = "static int f() { return 1; }", config = ExecutionConfig(allMethodCoverage = true)).single().records
             assertEquals(listOf("LT;f()I"), calls(records))
         },
@@ -126,6 +126,73 @@ class LibraryInteractionTest {
                 bound to records.filterIsInstance<TraceRecord.StaticFieldPut>().size
             }.toList()
             assertTrue(counts.all { (bound, count) -> bound == count }, counts.toString())
+        }
+    )
+
+    private fun truncated(records: List<TraceRecord>) = records.any { it is TraceRecord.Truncated }
+
+    @TestFactory
+    fun limits() = listOf(
+        dynamicTest("paths") {
+            val ifs = (0..9).joinToString(" ") { "if (a.length == $it) r = $it;" }
+            assertEquals(20, run(ifs, config = ExecutionConfig(maxPaths = 20)).size)
+        },
+        dynamicTest("instructions") {
+            val config = ExecutionConfig(maxInstructions = 500, maxLoopExecutions = 1000)
+            assertTrue(truncated(run("while (true) { r = r + 1; }", config = config).single().records))
+        },
+        dynamicTest("concrete loop") {
+            assertTrue(truncated(run("for (int i = 0; i < 5; i++) r = i;", config = ExecutionConfig(maxLoopExecutions = 3)).single().records))
+        },
+        dynamicTest("loop that ends at the limit") {
+            assertFalse(truncated(run("for (int i = 0; i < 3; i++) r = i;", config = ExecutionConfig(maxLoopExecutions = 3)).single().records))
+        },
+        dynamicTest("symbolic loop leaves after each iteration") {
+            val traces = run("for (int i = 0; i < a.length; i++) r = i;", config = ExecutionConfig(maxLoopExecutions = 3))
+            assertEquals(5, traces.size)
+            assertEquals(1, traces.count { truncated(it.records) })
+        },
+        dynamicTest("recursion") {
+            assertTrue(truncated(run("r = f(1);", members = "static int f(int x) { return f(x); }").single().records))
+        }
+    )
+
+    @TestFactory
+    fun unknownObjects() = listOf(
+        dynamicTest("iteration over a library collection forks") {
+            val traces = run("for (String s : java.util.Collections.singleton(System.getProperty(\"x\"))) r = 1;", config = ExecutionConfig(maxLoopExecutions = 2))
+            assertEquals(4, traces.size)
+        },
+        dynamicTest("reading lines until null ends") {
+            val traces = run("java.io.BufferedReader b = new java.io.BufferedReader(null); String s; while ((s = b.readLine()) != null) r = r + 1;", config = ExecutionConfig(maxLoopExecutions = 2))
+            assertEquals(4, traces.size)
+        },
+        dynamicTest("instanceof of an unknown object forks") {
+            assertEquals(2, run("Object o = System.getProperties().get(\"x\"); if (o instanceof String) r = 1; else r = 2;").size)
+        },
+        dynamicTest("a decided instanceof is remembered") {
+            assertEquals(2, run("Object o = System.getProperties().get(\"x\"); if (o instanceof String) r = 1; if (o instanceof String) r = 2;").size)
+        },
+        dynamicTest("using a reference settles that it is not null") {
+            assertEquals(1, run("String s = System.getProperty(\"x\"); s.length(); if (s == null) r = 1; else r = 2;").size)
+        },
+        dynamicTest("a null path fails where the reference is used") {
+            val traces = run("String s = System.getProperty(\"x\"); if (s == null) r = 1; s.length();")
+            assertEquals(1, traces.count { t -> t.records.any { it is TraceRecord.UncaughtException } })
+        },
+        dynamicTest("functions passed to a library are linked to what they capture") {
+            val records = run("int x = a.length; new Thread(() -> { r = x; }).start();").single().records
+            assertEquals(listOf("val\$x"), records.filterIsInstance<TraceRecord.ObjectFieldPut>().map { it.field })
+        }
+    )
+
+    @TestFactory
+    fun unsupported() = listOf(
+        dynamicTest("is reported with its location") {
+            val e = assertThrows(jcinterpret.core.control.UnsupportedLanguageFeature::class.java) {
+                run("new T().new N() { };", members = "class N { }")
+            }
+            assertTrue(e.msg.contains("T:"), e.msg)
         }
     )
 }

@@ -25,7 +25,7 @@ fun ITypeBinding.signature(): TypeSignature {
         }
 
         this.isAnonymous -> {
-            return SignatureParser(key).parseClassTypeSignature()
+            return ClassTypeSignature(binaryName.replace(".", "/"))
         }
 
         this.isCapture -> {

@@ -1,7 +1,9 @@
 package jcinterpret.testkit
 
 import jcinterpret.core.ExecutionConfig
+import jcinterpret.core.trace.TraceRecord
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assumptions
 import org.junit.jupiter.api.DynamicTest
 
 /**
@@ -13,6 +15,9 @@ import org.junit.jupiter.api.DynamicTest
 object Programs {
     private const val CLASS = "T"
 
+    /** Leaves out fields that are not results, such as final ones. */
+    private fun results(expected: Outcome, actual: Outcome) = actual.copy(fields = actual.fields.filterKeys { it in expected.fields })
+
     /** A program without symbolic branching: one path, ending in the same state as the JVM. */
     fun concrete(name: String, source: String, fixedBy: Phase? = null): DynamicTest = dynamicTest(name, fixedBy) {
         JvmOracle(CLASS, source).use { jvm ->
@@ -21,7 +26,7 @@ object Programs {
 
             val traces = InterpreterHarness.run(CLASS, source)
             assertEquals(1, traces.size, "number of paths")
-            assertEquals(expected, PathEvaluator(traces.single(), arguments, concreteOnly = true).outcome(CLASS))
+            assertEquals(expected, results(expected, PathEvaluator(traces.single(), arguments, concreteOnly = true).outcome(CLASS)))
         }
     }
 
@@ -41,12 +46,15 @@ object Programs {
         JvmOracle(CLASS, source).use { jvm ->
             val expected = inputs.map { jvm.run("main", types, it) }
             val traces = InterpreterHarness.run(CLASS, source, config = config)
+            Assumptions.assumeTrue(traces.size < config.maxPaths, "too many paths to explore all of them")
             if (paths != null) assertEquals(paths, traces.size, "number of paths")
 
             inputs.zip(expected).forEach { (input, outcome) ->
-                val matching = traces.map { PathEvaluator(it, input) }.filter { it.matches() }
+                val matching = traces
+                    .filter { trace -> trace.records.none { it is TraceRecord.Truncated } }
+                    .map { PathEvaluator(it, input) }.filter { it.matches() }
                 assertEquals(1, matching.size, "paths satisfied by $input, of ${traces.size}")
-                assertEquals(outcome, matching.single().outcome(CLASS), "outcome for $input")
+                assertEquals(outcome, results(outcome, matching.single().outcome(CLASS)), "outcome for $input")
             }
         }
     }

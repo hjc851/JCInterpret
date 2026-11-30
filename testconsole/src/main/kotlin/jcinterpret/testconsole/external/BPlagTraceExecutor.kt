@@ -2,7 +2,6 @@ package jcinterpret.testconsole.external
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.KotlinModule
-import jcinterpret.core.ctx.frame.interpreted.sub
 import jcinterpret.document.ConfigDocument
 import jcinterpret.testconsole.pipeline.TraceGenerator
 import jcinterpret.testconsole.thesischpt11.BPlagTraceExtractor

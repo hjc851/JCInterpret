@@ -1,981 +1,606 @@
 package jcinterpret.core.ctx.frame.interpreted
 
 import jcinterpret.core.control.UnsupportedLanguageFeature
+import jcinterpret.core.ctx.ExecutionContext
+import jcinterpret.core.ctx.Operators
+import jcinterpret.core.ctx.frame.interpreted.Construction.enclosingType
+import jcinterpret.core.ctx.frame.interpreted.Construction.signature
+import jcinterpret.core.ctx.frame.interpreted.Construction.typeOf
+import jcinterpret.core.descriptors.PrimitiveTypeDescriptor
 import jcinterpret.core.descriptors.qualifiedSignature
-import jcinterpret.core.descriptors.signature
-import jcinterpret.core.memory.stack.StackBoolean
-import jcinterpret.core.memory.stack.StackInt
-import jcinterpret.signature.ClassTypeSignature
-import jcinterpret.signature.PrimitiveTypeSignature
+import jcinterpret.core.memory.heap.ObjectType
+import jcinterpret.core.memory.stack.*
+import jcinterpret.signature.*
 import org.eclipse.jdt.core.dom.*
-import kotlin.math.exp
 
-class ASTDecoder(val frame: InterpretedExecutionFrame): ASTVisitor() {
+/**
+ * Turns a statement or expression, at the time that it is reached, into instructions. Nested
+ * statements, and the operands of expressions, are left to be decoded in turn.
+ */
+object ASTDecoder {
 
-    //
-    //  Helpers
-    //
-
-    fun add(stmt: Statement) = frame.instructions.push(decode_stmt(stmt))
-
-    fun add(expr: Expression, store: Boolean = true) {
-        if (!store) frame.instructions.push(pop)
-        frame.instructions.push(decode_expr(expr))
+    private fun unsupported(node: ASTNode, what: String = node.javaClass.simpleName): Nothing {
+        val unit = node.root as? CompilationUnit
+        val type = unit?.types()?.firstOrNull() as? AbstractTypeDeclaration
+        throw UnsupportedLanguageFeature("$what is not supported (${type?.name}:${unit?.getLineNumber(node.startPosition)})")
     }
-
-    fun push(instr: InterpretedInstruction) = frame.instructions.push(instr)
 
     //
     //  Statements
     //
 
-    //  Blocks
+    fun decode(ctx: ExecutionContext, frame: InterpretedExecutionFrame, node: Statement) {
+        when (node) {
+            is Block -> {
+                frame.locals.push()
+                frame.run(node.statements().map { decode_stmt(it as Statement) } + block_pop)
+            }
 
-    override fun visit(node: Block): Boolean {
-        push(block_pop)
-        node.statements()
-            .reversed()
-            .forEach { add(it as Statement) }
-        push(block_push)
+            is ExpressionStatement -> {
+                frame.run(listOf(decode_expr(node.expression)) + if (hasValue(node.expression)) listOf(pop) else emptyList())
+            }
 
-        return false
-    }
+            is VariableDeclarationStatement -> frame.run(declarations(node.fragments()))
+            is EmptyStatement, is TypeDeclarationStatement, is SwitchCase -> {}
 
-    override fun visit(node: SynchronizedStatement): Boolean {
-        TODO()
-    }
+            // Assertions are disabled unless a JVM is told otherwise
+            is AssertStatement -> {}
 
-    //  Variable
-
-    override fun visit(node: VariableDeclarationStatement): Boolean {
-        node.fragments().reversed().forEach { (it as ASTNode).accept(this) }
-        return false
-    }
-
-    override fun visit(node: VariableDeclarationExpression): Boolean {
-        node.fragments().reversed().forEach { (it as ASTNode).accept(this) }
-        return false
-    }
-
-    override fun visit(node: SingleVariableDeclaration): Boolean {
-        val type = node.resolveBinding().type.signature()
-
-        if (node.initializer != null) {
-            push(store(node.name.identifier, type))
-            add(node.initializer)
-        }
-
-        push(allocate(node.name.identifier, type))
-
-        return false
-    }
-
-    override fun visit(node: VariableDeclarationFragment): Boolean {
-        val type = node.resolveBinding().type.signature()
-
-        if (node.initializer != null) {
-            push(store(node.name.identifier, type))
-            add(node.initializer)
-        }
-
-        push(allocate(node.name.identifier, type))
-
-        return false
-    }
-
-    //  Loops
-
-    override fun visit(node: DoStatement): Boolean {
-
-        val instr = while_loop(node.expression, node.body)
-        val instructionSize = frame.instructions.size
-        var operandsSize = frame.operands.size
-        val localDepth = frame.locals.scopes.size
-
-        push(block_pop)
-        push(break_pop)
-        push(continue_pop)
-        push(instr)
-        add(node.expression)
-        add(node.body)
-        push(continue_push(null, instr, StackBoolean(true), 3))
-        push(break_push(null, instructionSize, operandsSize, localDepth))
-        push(block_push)
-
-        return false
-    }
-
-    override fun visit(node: WhileStatement): Boolean {
-
-        val instr = while_loop(node.expression, node.body)
-        val instructionSize = frame.instructions.size
-        val operandsSize = frame.operands.size
-        val localDepth = frame.locals.scopes.size
-
-        push(block_pop)
-        push(break_pop)
-        push(continue_pop)
-        push(instr)
-        add(node.expression)
-        push(continue_push(null, instr, StackBoolean(true), 2))
-        push(break_push(null, instructionSize, operandsSize, localDepth))
-        push(block_push)
-
-        return false
-    }
-
-    // TODO There is a problem when using a continue statement in a for loop
-    // The scope declaring the initialiser variables is destroyed
-    override fun visit(node: ForStatement): Boolean {
-
-        val expr = node.expression ?: node.ast.newBooleanLiteral(true)
-        val instr = for_loop(expr, node.body, node.updaters() as MutableList<Expression>)
-
-        val instructionSize = frame.instructions.size
-        val operandsSize = frame.operands.size
-        val localDepth = frame.locals.scopes.size
-
-        push(block_pop)
-        push(break_pop)
-        push(continue_pop)
-        push(instr)
-        add(expr)
-        push(continue_push(null, instr, StackBoolean(true), 2))
-        node.initializers().reversed().forEach { (it as ASTNode).accept(this) }
-        push(break_push(null, instructionSize, operandsSize, localDepth))
-        push(block_push)
-
-        return false
-    }
-
-    override fun visit(node: EnhancedForStatement): Boolean {
-
-        val instr = foreach_loop(node.parameter.name.identifier, node.parameter.resolveBinding().type.signature(), node.body)
-        val instructionSize = frame.instructions.size
-        val operandsSize = frame.operands.size
-        val localDepth = frame.locals.scopes.size
-
-        push(block_pop)
-        push(break_pop)
-        push(continue_pop)
-        push(instr)
-        add(node.expression)
-        push(continue_push(null, instr, null, 2))
-        push(break_push(null, instructionSize, operandsSize, localDepth))
-        push(block_push)
-
-        return false
-    }
-
-    //  Conditional
-
-    override fun visit(node: IfStatement): Boolean {
-        push(conditional_if(node.thenStatement, node.elseStatement))
-        add(node.expression)
-
-        return false
-    }
-
-    override fun visit(node: SwitchStatement): Boolean {
-
-        val instructionSize = frame.instructions.size
-        val operandsSize = frame.operands.size
-        val localDepth = frame.locals.scopes.size
-
-        push(block_pop)
-        push(break_pop)
-        push(conditional_switch(node.statements() as List<Statement>))
-        add(node.expression)
-        push(break_push(null, instructionSize, operandsSize, localDepth))
-        push(block_push)
-
-        return false
-    }
-
-    override fun visit(node: SwitchCase): Boolean {
-        return false
-    }
-
-    //  Try
-
-    override fun visit(node: TryStatement): Boolean {
-
-        node.finally?.accept(this)
-
-        val instructionSize = frame.instructions.size
-        val operandsSize = frame.operands.size
-        val localDepth = frame.locals.scopes.size
-
-        push(block_pop)
-        push(excp_pop)
-
-        add(node.body)
-
-        node.resources().reversed().forEach { (it as ASTNode).accept(this) }
-
-        val handles = node.catchClauses().map {
-            (it as CatchClause)
-            return@map ExceptionHandle (
-                it.exception.name.identifier,
-                it.exception.type.resolveBinding().signature() as ClassTypeSignature,
-                it.body
+            is IfStatement -> frame.run(
+                condition(node.expression) +
+                conditional(listOf(decode_stmt(node.thenStatement)), listOfNotNull(node.elseStatement?.let { decode_stmt(it) }))
             )
+
+            is WhileStatement -> loop(ctx, frame, node, emptyList(), condition(node.expression), emptyList(), node.body, false)
+            is DoStatement -> loop(ctx, frame, node, emptyList(), condition(node.expression), emptyList(), node.body, true)
+
+            is ForStatement -> {
+                val initialisers = node.initializers().flatMap { effect(it as Expression) }
+                val updaters = node.updaters().flatMap { effect(it as Expression) }
+                val test = node.expression?.let { condition(it) } ?: listOf(push(StackBoolean(true)))
+                loop(ctx, frame, node, initialisers, test, updaters, node.body, false)
+            }
+
+            is EnhancedForStatement -> {
+                frame.control.push(BreakScope(frame, labels(node), true))
+                frame.run(decode_expr(node.expression), foreach_start(node, labels(node)), scope_pop)
+            }
+
+            is SwitchStatement -> {
+                frame.control.push(BreakScope(frame, labels(node), true))
+                frame.locals.push()
+                val statements = node.statements().map { it as Statement }
+                frame.run(decode_expr(node.expression), switch_start(statements, node.expression.resolveTypeBinding().isEnum), block_pop, scope_pop)
+            }
+
+            is LabeledStatement -> when (node.body) {
+                // Those take care of their labels themselves
+                is WhileStatement, is DoStatement, is ForStatement, is EnhancedForStatement, is LabeledStatement, is SwitchStatement ->
+                    frame.run(decode_stmt(node.body))
+                else -> {
+                    frame.control.push(BreakScope(frame, labels(node.body), false))
+                    frame.run(decode_stmt(node.body), scope_pop)
+                }
+            }
+
+            is BreakStatement -> frame.complete(ctx, Break(node.label?.identifier))
+            is ContinueStatement -> frame.complete(ctx, Continue(node.label?.identifier))
+
+            is ReturnStatement ->
+                if (node.expression == null) frame.complete(ctx, Return(null))
+                else frame.run(decode_expr(node.expression), convert(returnType(frame, node)), return_value)
+
+            is ThrowStatement -> frame.run(decode_expr(node.expression), throw_exception)
+
+            is TryStatement -> attempt(frame, node)
+
+            // Threads are not modelled, so there is nothing to wait for
+            is SynchronizedStatement -> frame.run(decode_expr(node.expression), perform("lock") { c, f ->
+                c.heapArea.dereference(f.pop() as ReferenceValue)
+            }, decode_stmt(node.body))
+
+            is ConstructorInvocation -> {
+                val constructor = node.resolveConstructorBinding()
+                frame.run(listOf(self(node)) + arguments(constructor, node.arguments()) + invoke_special(constructor.qualifiedSignature()))
+            }
+
+            is SuperConstructorInvocation -> {
+                val constructor = node.resolveConstructorBinding()
+                val outer = node.expression?.let { expression ->
+                    val type = constructor.declaringClass.erasure
+                    listOf(decode_expr(expression), perform("outer instance") { c, f ->
+                        val scope = f.pop() as ReferenceValue
+                        c.heapArea.dereference(scope)
+                        (c.heapArea.peek(f.self!!) as? ObjectType)?.let { Construction.bindOuter(c, it, type, scope) }
+                    })
+                }.orEmpty()
+                frame.run(outer + self(node) + arguments(constructor, node.arguments()) + invoke_special(constructor.qualifiedSignature()))
+            }
+
+            else -> unsupported(node)
+        }
+    }
+
+    private fun self(node: ASTNode) = get(Place.Local("this", signature(enclosingType(node))))
+
+    private fun labels(node: Statement): Set<String> =
+        generateSequence(node.parent) { it.parent }.takeWhile { it is LabeledStatement }.map { (it as LabeledStatement).label.identifier }.toSet()
+
+    /** A lambda returns what its interface says with type arguments, where those may need boxing. */
+    private fun returnType(frame: InterpretedExecutionFrame, node: ReturnStatement): TypeSignature {
+        val owner = generateSequence(node.parent) { it.parent }.first { it is LambdaExpression || it is MethodDeclaration || it is Initializer }
+        if (owner is LambdaExpression) return typeOf(owner.resolveTypeBinding().functionalInterfaceMethod.returnType)
+        return frame.method.methodSignature.typeSignature.returnType
+    }
+
+    private fun declarations(fragments: List<*>): List<InterpretedInstruction> = fragments.flatMap {
+        val fragment = it as VariableDeclarationFragment
+        val type = typeOf(fragment.resolveBinding().type)
+        val name = fragment.name.identifier
+
+        val allocate = allocate(name, type)
+        if (fragment.initializer == null) listOf(allocate)
+        else listOf(allocate, decode_expr(fragment.initializer), store(name, type))
+    }
+
+    fun hasValue(node: Expression): Boolean = node.resolveTypeBinding()?.name != "void"
+
+    /** Evaluates an expression without keeping its value. */
+    private fun effect(node: Expression): List<InterpretedInstruction> =
+        if (node is VariableDeclarationExpression) declarations(node.fragments())
+        else listOf(decode_expr(node)) + if (hasValue(node)) listOf(pop) else emptyList()
+
+    private fun condition(node: Expression) = listOf(decode_expr(node), convert(PrimitiveTypeSignature.BOOLEAN))
+
+    private fun loop(
+        ctx: ExecutionContext, frame: InterpretedExecutionFrame, node: Statement, initialisers: List<InterpretedInstruction>,
+        test: List<InterpretedInstruction>, updaters: List<InterpretedInstruction>, body: Statement, bodyFirst: Boolean
+    ) {
+        val labels = labels(node)
+        val loop = loop_test.Loop(labels, listOf(decode_stmt(body)), updaters, test)
+
+        frame.control.push(BreakScope(frame, labels, true))
+        frame.locals.push()
+        frame.run(block_pop, scope_pop)
+
+        val start = if (bodyFirst) listOf(perform("loop") { c, f -> loop_test.iterate(c, f, loop, 0) })
+        else test + loop_test(loop, 0)
+        frame.run(initialisers + start)
+    }
+
+    private fun attempt(frame: InterpretedExecutionFrame, node: TryStatement) {
+        val finalizer = node.finally
+        if (finalizer == null) {
+            attemptCatch(frame, node)
+            return
         }
 
-        push(excp_push(handles, instructionSize, operandsSize, localDepth))
-        push(block_push)
-
-        return false
+        frame.control.push(FinallyScope(frame, decode_stmt(finalizer)))
+        frame.run(perform("try") { _, f -> attemptCatch(f, node) }, scope_pop, decode_stmt(finalizer))
     }
 
-    //  Control
-
-    override fun visit(node: LabeledStatement): Boolean {
-        val instructionSize = frame.instructions.size
-        val operandsSize = frame.operands.size
-        val localDepth = frame.locals.scopes.size
-
-        push(break_pop)
-//        push(continue_pop)
-        add(node.body)
-//        push(continue_push(node.label.identifier, null, null, 0))
-        push(break_push(node.label.identifier, instructionSize, operandsSize, localDepth))
-
-        return false
-    }
-
-    override fun visit(node: ContinueStatement): Boolean {
-        push(continue_statement(node.label?.identifier))
-        return false
-    }
-
-    override fun visit(node: BreakStatement): Boolean {
-        push(break_statement(node.label?.identifier))
-        return false
-    }
-
-    //  Linkage
-
-    override fun visit(node: ReturnStatement): Boolean {
-        if (node.expression != null) {
-            push(return_value)
-            add(node.expression)
-        } else {
-            push(return_void)
+    private fun attemptCatch(frame: InterpretedExecutionFrame, node: TryStatement) {
+        val body = perform("try") { _, f -> attemptWith(f, node, node.resources()) }
+        if (node.catchClauses().isEmpty()) {
+            frame.run(body)
+            return
         }
 
-        return false
+        frame.control.push(CatchScope(frame, node.catchClauses().map { clause ->
+            clause as CatchClause
+            val declared = clause.exception.type
+            val types = if (declared is UnionType) declared.types().map { it as Type } else listOf(declared)
+            val variable = clause.exception.resolveBinding()
+
+            CatchScope.Handler(types.map { signature(it.resolveBinding()) }) { exception ->
+                perform("catch") { c, f ->
+                    require(c, typeOf(variable.type))
+                    f.locals.push()
+                    f.declare(c, variable.name, typeOf(variable.type), exception)
+                    f.run(decode_stmt(clause.body), block_pop)
+                }
+            }
+        }))
+        frame.run(body, scope_pop)
     }
 
-    override fun visit(node: ThrowStatement): Boolean {
-        push(throw_exception)
-        add(node.expression)
+    private val CLOSE = SignatureParser("Ljava/lang/AutoCloseable;close()V").parseQualifiedMethodSignature()
 
-        return false
-    }
-
-    //  Expression
-
-    override fun visit(node: ExpressionStatement): Boolean {
-        try {
-            var storeResult = node.parent is Expression
-
-            if (node.expression is MethodInvocation)
-                if ((node.expression as MethodInvocation).resolveMethodBinding().returnType.qualifiedName == "void")
-                    storeResult = true // i.e. don't pop a value off -> void doesn't return a value
-
-            add(node.expression, storeResult)
-            return false
-        } catch (e: Exception) {
-
-            throw e
+    private fun attemptWith(frame: InterpretedExecutionFrame, node: TryStatement, resources: List<*>) {
+        val resource = resources.firstOrNull()
+        if (resource == null) {
+            frame.run(decode_stmt(node.body))
+            return
         }
+
+        frame.locals.push()
+        val declaration = resource as? VariableDeclarationExpression ?: unsupported(node, "A resource that is not declared")
+        val name = (declaration.fragments().single() as VariableDeclarationFragment).name.identifier
+
+        val close = perform("close $name") { c, f ->
+            val ref = f.locals.resolve(name) as ReferenceValue
+            if (!c.heapArea.isNull(ref)) f.run(push(ref), invoke_virtual(CLOSE))
+        }
+        val body = perform("with $name") { _, f ->
+            f.control.push(FinallyScope(f, close))
+            f.run(perform("try") { _, g -> attemptWith(g, node, resources.drop(1)) }, scope_pop, close)
+        }
+        frame.run(declarations(declaration.fragments()) + body + block_pop)
     }
 
     //
     //  Expressions
     //
 
-    override fun visit(node: ParenthesizedExpression): Boolean {
-        add(node.expression)
-        return false
+    fun decode(ctx: ExecutionContext, frame: InterpretedExecutionFrame, node: Expression) {
+        when (node) {
+            is ParenthesizedExpression -> frame.run(decode_expr(node.expression))
+
+            // JDT merges adjacent string literals, after which it no longer has the value of each
+            is StringLiteral -> frame.run(constant(node.literalValue, ClassTypeSignature("java/lang/String")))
+            is CharacterLiteral -> frame.push(StackChar(node.charValue()))
+            is BooleanLiteral -> frame.push(StackBoolean(node.booleanValue()))
+            is NumberLiteral -> frame.run(constant(node.resolveConstantExpressionValue() ?: unsupported(node), typeOf(node.resolveTypeBinding())))
+
+            is NullLiteral -> frame.push(StackNil)
+            is TypeLiteral -> frame.run(ldc_type(typeOf(node.type.resolveBinding())))
+
+            is ThisExpression ->
+                if (node.qualifier == null) frame.push(frame.self!!)
+                else frame.run(load_enclosing(enclosingType(node), node.qualifier.resolveTypeBinding()))
+
+            is SimpleName, is QualifiedName, is FieldAccess, is SuperFieldAccess, is ArrayAccess -> frame.run(read(frame, node))
+
+            is Assignment -> assignment(frame, node)
+
+            is PrefixExpression -> prefix(frame, node)
+            is PostfixExpression -> {
+                val op = if (node.operator == PostfixExpression.Operator.INCREMENT) BinaryOperator.ADD else BinaryOperator.SUB
+                val (locate, place) = place(frame, node.operand)
+                frame.run(locate + increment(place, primitive(node.operand), op, true))
+            }
+
+            is InfixExpression -> infix(frame, node)
+
+            is ConditionalExpression -> {
+                val type = convert(typeOf(node.resolveTypeBinding()))
+                frame.run(condition(node.expression) + conditional(
+                    listOf(decode_expr(node.thenExpression), type), listOf(decode_expr(node.elseExpression), type)
+                ))
+            }
+
+            is CastExpression -> frame.run(decode_expr(node.expression), cast(typeOf(node.type.resolveBinding())))
+            is InstanceofExpression -> frame.run(decode_expr(node.leftOperand), instanceof(typeOf(node.rightOperand.resolveBinding())))
+
+            is ArrayCreation ->
+                if (node.initializer != null) frame.run(decode_expr(node.initializer))
+                else frame.run(node.dimensions().map { decode_expr(it as Expression) } +
+                    arr_allocate(typeOf(node.resolveTypeBinding()) as ArrayTypeSignature, node.dimensions().size))
+
+            is ArrayInitializer -> frame.run(node.expressions().map { decode_expr(it as Expression) } +
+                arr_initialise(typeOf(node.resolveTypeBinding()) as ArrayTypeSignature, node.expressions().size))
+
+            is ClassInstanceCreation -> create(frame, node)
+            is MethodInvocation -> call(frame, node)
+            is SuperMethodInvocation -> superCall(frame, node)
+
+            is VariableDeclarationExpression -> frame.run(declarations(node.fragments()))
+
+            is LambdaExpression -> frame.run(Functions.create(node))
+            is ExpressionMethodReference -> {
+                val expression = node.expression
+                val bound = !(expression is Name && expression.resolveBinding() is ITypeBinding)
+                frame.run(listOfNotNull(decode_expr(expression).takeIf { bound }, Functions.create(node)))
+            }
+            is MethodReference -> frame.run(Functions.create(node))
+
+            else -> unsupported(node)
+        }
     }
 
-    //  Invocation
+    //  Types
 
-    override fun visit(node: ClassInstanceCreation): Boolean {
+    private fun primitiveOrNull(type: ITypeBinding?): StackType? = when (val sig = type?.let { typeOf(it) }) {
+        null -> null
+        is PrimitiveTypeSignature -> PrimitiveTypeDescriptor.entries.first { it.signature == sig }.stackType
+        else -> Operators.primitiveOf(sig)?.stackType
+    }
+
+    private fun primitive(node: Expression): StackType = primitiveOrNull(node.resolveTypeBinding())
+        ?: unsupported(node, "An operator on ${node.resolveTypeBinding()?.qualifiedName}")
+
+    private fun isString(type: ITypeBinding?) = type?.qualifiedName == "java.lang.String"
+
+    //  Variables
+
+    private fun read(frame: InterpretedExecutionFrame, node: Expression): List<InterpretedInstruction> {
+        val length = when {
+            node is QualifiedName && node.name.identifier == "length" && node.qualifier.resolveTypeBinding()?.isArray == true -> node.qualifier
+            node is FieldAccess && node.name.identifier == "length" && node.expression.resolveTypeBinding()?.isArray == true -> node.expression
+            else -> null
+        }
+        if (length != null) return listOf(decode_expr(length), arr_length)
+
+        if (node is SimpleName) {
+            val variable = node.resolveBinding() as? IVariableBinding ?: unsupported(node, "The name $node")
+            if (!variable.isField && frame.locals.find(node.identifier) == null)
+                return listOf(get_captured(variable.variableDeclaration, enclosingType(node)))
+        }
+
+        val (locate, place) = place(frame, node)
+        val declared = variable(node)?.variableDeclaration?.type
+        val actual = variable(node)?.type
+        // A field whose type is a type variable holds something more specific
+        val generic = declared != null && actual != null && !actual.isPrimitive && typeOf(declared) != typeOf(actual)
+        return locate + get(place) + if (generic) listOf(cast(typeOf(actual!!))) else emptyList()
+    }
+
+    private fun variable(node: Expression): IVariableBinding? = when (node) {
+        is Name -> node.resolveBinding() as? IVariableBinding
+        is FieldAccess -> node.resolveFieldBinding()
+        is SuperFieldAccess -> node.resolveFieldBinding()
+        else -> null
+    }
+
+    /** Instructions that push what locates an assignable expression, and how to use that. */
+    private fun place(frame: InterpretedExecutionFrame, node: Expression): Pair<List<InterpretedInstruction>, Place> {
+        if (node is ParenthesizedExpression) return place(frame, node.expression)
+        if (node is ArrayAccess)
+            return listOf(decode_expr(node.array), decode_expr(node.index)) to Place.Element(typeOf(node.resolveTypeBinding()))
+
+        val variable = variable(node)?.variableDeclaration ?: unsupported(node, "The expression $node")
+        val type = typeOf(variable.type)
+        if (!variable.isField) return emptyList<InterpretedInstruction>() to Place.Local(variable.name, type)
+
+        val owner = signature(variable.declaringClass)
+        val scope: Expression? = when (node) {
+            is QualifiedName -> node.qualifier.takeIf { it.resolveBinding() !is ITypeBinding && it.resolveBinding() !is IPackageBinding }
+            is FieldAccess -> node.expression
+            else -> null
+        }
+
+        if (Modifier.isStatic(variable.modifiers) || variable.declaringClass.isInterface) {
+            // The scope is evaluated, though nothing is made of it
+            val effects = scope?.takeIf { it !is Name && it !is ThisExpression }?.let { listOf(decode_expr(it), pop) }.orEmpty()
+            return effects to Place.Static(owner, variable.name, type)
+        }
+
+        val locate = when {
+            scope != null -> decode_expr(scope)
+            node is SuperFieldAccess && node.qualifier != null -> load_enclosing(enclosingType(node), node.qualifier.resolveTypeBinding())
+            else -> load_enclosing(enclosingType(node), variable.declaringClass)
+        }
+        return listOf(locate) to Place.Member(owner, variable.name, type)
+    }
+
+    private val ASSIGNMENTS = mapOf(
+        Assignment.Operator.PLUS_ASSIGN to BinaryOperator.ADD,
+        Assignment.Operator.MINUS_ASSIGN to BinaryOperator.SUB,
+        Assignment.Operator.TIMES_ASSIGN to BinaryOperator.MUL,
+        Assignment.Operator.DIVIDE_ASSIGN to BinaryOperator.DIV,
+        Assignment.Operator.REMAINDER_ASSIGN to BinaryOperator.MOD,
+        Assignment.Operator.BIT_AND_ASSIGN to BinaryOperator.AND,
+        Assignment.Operator.BIT_OR_ASSIGN to BinaryOperator.OR,
+        Assignment.Operator.BIT_XOR_ASSIGN to BinaryOperator.XOR,
+        Assignment.Operator.LEFT_SHIFT_ASSIGN to BinaryOperator.LSHIFT,
+        Assignment.Operator.RIGHT_SHIFT_SIGNED_ASSIGN to BinaryOperator.RSHIFT,
+        Assignment.Operator.RIGHT_SHIFT_UNSIGNED_ASSIGN to BinaryOperator.RSHIFT_UNSIGNED
+    )
+
+    private fun assignment(frame: InterpretedExecutionFrame, node: Assignment) {
+        val (locate, place) = place(frame, node.leftHandSide)
+        val value = decode_expr(node.rightHandSide)
+
+        if (node.operator == Assignment.Operator.ASSIGN) {
+            frame.run(locate + value + put(place))
+            return
+        }
+
+        val old = locate + get_keep(place)
+        val op = ASSIGNMENTS.getValue(node.operator)
+        // A string may also be added to something declared as an Object or CharSequence
+        val isText = op == BinaryOperator.ADD && primitiveOrNull(node.leftHandSide.resolveTypeBinding()) == null
+
+        frame.run(
+            if (isText) old + listOf(stringify, value, stringify, put_concat(place))
+            else old + listOf(value, put_compound(place, op, primitive(node.leftHandSide), primitive(node.rightHandSide)))
+        )
+    }
+
+    //  Operators
+
+    private fun prefix(frame: InterpretedExecutionFrame, node: PrefixExpression) {
+        // The most negative numbers can only be written as a whole
+        val value = node.operand as? NumberLiteral
+        if (value != null && node.operator == PrefixExpression.Operator.MINUS) {
+            frame.run(constant(node.resolveConstantExpressionValue(), typeOf(node.resolveTypeBinding())))
+            return
+        }
+
+        when (node.operator) {
+            PrefixExpression.Operator.INCREMENT, PrefixExpression.Operator.DECREMENT -> {
+                val op = if (node.operator == PrefixExpression.Operator.INCREMENT) BinaryOperator.ADD else BinaryOperator.SUB
+                val (locate, place) = place(frame, node.operand)
+                frame.run(locate + increment(place, primitive(node.operand), op, false))
+            }
+
+            PrefixExpression.Operator.NOT -> frame.run(condition(node.operand) + not)
+
+            PrefixExpression.Operator.PLUS -> frame.run(decode_expr(node.operand), convert(typeOf(node.resolveTypeBinding())))
+
+            PrefixExpression.Operator.MINUS ->
+                frame.run(decode_expr(node.operand), push(StackInt(-1)), binary(BinaryOperator.MUL, primitive(node.operand), StackType.INT))
+
+            PrefixExpression.Operator.COMPLEMENT ->
+                frame.run(decode_expr(node.operand), push(StackInt(-1)), binary(BinaryOperator.XOR, primitive(node.operand), StackType.INT))
+
+            else -> unsupported(node)
+        }
+    }
+
+    private val OPERATORS = mapOf(
+        InfixExpression.Operator.TIMES to BinaryOperator.MUL,
+        InfixExpression.Operator.DIVIDE to BinaryOperator.DIV,
+        InfixExpression.Operator.REMAINDER to BinaryOperator.MOD,
+        InfixExpression.Operator.PLUS to BinaryOperator.ADD,
+        InfixExpression.Operator.MINUS to BinaryOperator.SUB,
+        InfixExpression.Operator.LEFT_SHIFT to BinaryOperator.LSHIFT,
+        InfixExpression.Operator.RIGHT_SHIFT_SIGNED to BinaryOperator.RSHIFT,
+        InfixExpression.Operator.RIGHT_SHIFT_UNSIGNED to BinaryOperator.RSHIFT_UNSIGNED,
+        InfixExpression.Operator.LESS to BinaryOperator.LESS,
+        InfixExpression.Operator.GREATER to BinaryOperator.GREATER,
+        InfixExpression.Operator.LESS_EQUALS to BinaryOperator.LESSEQUALS,
+        InfixExpression.Operator.GREATER_EQUALS to BinaryOperator.GREATEREQUALS,
+        InfixExpression.Operator.EQUALS to BinaryOperator.EQUALS,
+        InfixExpression.Operator.NOT_EQUALS to BinaryOperator.NOTEQUALS,
+        InfixExpression.Operator.XOR to BinaryOperator.XOR,
+        InfixExpression.Operator.OR to BinaryOperator.OR,
+        InfixExpression.Operator.AND to BinaryOperator.AND,
+        InfixExpression.Operator.CONDITIONAL_OR to BinaryOperator.OR,
+        InfixExpression.Operator.CONDITIONAL_AND to BinaryOperator.AND
+    )
+
+    private fun infix(frame: InterpretedExecutionFrame, node: InfixExpression) {
+        val op = OPERATORS.getValue(node.operator)
+        val operands = (listOf(node.leftOperand, node.rightOperand) + node.extendedOperands()).map { it as Expression }
+
+        if (node.operator == InfixExpression.Operator.CONDITIONAL_AND || node.operator == InfixExpression.Operator.CONDITIONAL_OR) {
+            frame.run(condition(operands.first()) + operands.drop(1).map { short_circuit(op, condition(it), isPure(it)) })
+            return
+        }
+
+        val sequence = mutableListOf<InterpretedInstruction>(decode_expr(operands.first()))
+        var type: ITypeBinding? = operands.first().resolveTypeBinding()
+        var primitive = primitiveOrNull(type)
+        var text = isString(type)
+        if (op == BinaryOperator.ADD && text) sequence.add(stringify)
+
+        for (operand in operands.drop(1)) {
+            val other = operand.resolveTypeBinding()
+
+            if (op == BinaryOperator.ADD && (text || isString(other))) {
+                if (!text) sequence.add(stringify)
+                sequence.addAll(listOf(decode_expr(operand), stringify, concat))
+                text = true
+                primitive = null
+                continue
+            }
+
+            val otherPrimitive = primitiveOrNull(other)
+            val isEquality = op == BinaryOperator.EQUALS || op == BinaryOperator.NOTEQUALS
+            val byReference = isEquality && (primitive == null || otherPrimitive == null || (type?.isPrimitive != true && other?.isPrimitive != true))
+            sequence.add(decode_expr(operand))
+
+            if (byReference && !(type?.isPrimitive == true && other?.isPrimitive == true)) {
+                // Comparing a primitive with an Object boxes it, which the instruction sees to
+                sequence.add(same(op == BinaryOperator.NOTEQUALS))
+                primitive = StackType.BOOLEAN
+            } else {
+                val l = primitive ?: primitive(operands.first())
+                val r = otherPrimitive ?: primitive(operand)
+                sequence.add(binary(op, l, r))
+                primitive = when {
+                    op.isComparison -> StackType.BOOLEAN
+                    op == BinaryOperator.LSHIFT || op == BinaryOperator.RSHIFT || op == BinaryOperator.RSHIFT_UNSIGNED -> Operators.promote(l)
+                    else -> Operators.promote(l, r)
+                }
+            }
+            if (isEquality) type = node.resolveTypeBinding()
+        }
+
+        frame.run(sequence)
+    }
+
+    /** Whether evaluating an expression can neither fail nor have an effect. */
+    private fun isPure(node: Expression): Boolean = when (node) {
+        is ParenthesizedExpression -> isPure(node.expression)
+        is NumberLiteral, is CharacterLiteral, is BooleanLiteral, is NullLiteral, is StringLiteral -> true
+        is SimpleName -> (node.resolveBinding() as? IVariableBinding)?.isField == false && node.resolveTypeBinding().isPrimitive
+        is PrefixExpression -> node.operator != PrefixExpression.Operator.INCREMENT && node.operator != PrefixExpression.Operator.DECREMENT && isPure(node.operand)
+        is InfixExpression -> node.operator != InfixExpression.Operator.DIVIDE && node.operator != InfixExpression.Operator.REMAINDER &&
+            isPure(node.leftOperand) && isPure(node.rightOperand) && node.extendedOperands().all { isPure(it as Expression) }
+        else -> false
+    }
+
+    //  Calls
+
+    /** Pushes the arguments of a call, collecting those that are variable in number into an array. */
+    fun arguments(method: IMethodBinding, arguments: List<*>): List<InterpretedInstruction> {
+        val expressions = arguments.map { it as Expression }
+        val types = method.parameterTypes
+
+        fun argument(i: Int) = listOf(decode_expr(expressions[i]), convert(typeOf(types[i])))
+
+        if (!method.isVarargs) return expressions.indices.flatMap { argument(it) }
+
+        val last = expressions.lastOrNull()?.resolveTypeBinding()
+        val passesArray = expressions.size == types.size && last != null &&
+            (last.isNullType || (last.isArray && last.isAssignmentCompatible(types.last().erasure)))
+        if (passesArray) return expressions.indices.flatMap { argument(it) }
+
+        val fixed = types.size - 1
+        return (0 until fixed).flatMap { argument(it) } +
+            expressions.drop(fixed).map { decode_expr(it) } +
+            arr_initialise(typeOf(types.last()) as ArrayTypeSignature, expressions.size - fixed)
+    }
+
+    private fun create(frame: InterpretedExecutionFrame, node: ClassInstanceCreation) {
+        val constructor = node.resolveConstructorBinding()
+        val body = node.anonymousClassDeclaration?.resolveBinding()
+        val scope = listOfNotNull(node.expression?.let { decode_expr(it) })
+
+        if (body != null) {
+            if (node.expression != null) unsupported(node, "An anonymous class with an explicit outer instance")
+            // Constructing leaves the object, whose initialisers run last, on the stack
+            frame.run(listOf(obj_allocate(body, node, false), dup) + Construction.anonymous(body, constructor, node.arguments().map { it as Expression }))
+            return
+        }
+
         val type = node.resolveTypeBinding()
-        val binding = node.resolveConstructorBinding()
+        frame.run(scope + obj_allocate(type, node, node.expression != null) + dup +
+            arguments(constructor, node.arguments()) + invoke_special(constructor.qualifiedSignature()))
+    }
 
+    /** What a generic method returns is, for its caller, of a more specific type. */
+    private fun result(method: IMethodBinding): List<InterpretedInstruction> {
+        val type = typeOf(method.returnType)
+        if (type is PrimitiveTypeSignature || type == typeOf(method.methodDeclaration.returnType)) return emptyList()
+        return listOf(cast(type))
+    }
 
-        val dclass = type.declaringClass
-        val static = Modifier.isStatic(type.modifiers)
+    private fun call(frame: InterpretedExecutionFrame, node: MethodInvocation) {
+        val method = node.resolveMethodBinding() ?: unsupported(node, "The call $node")
+        val scope = node.expression
 
-        if (dclass != null && !static)
-            throw UnsupportedLanguageFeature("Non-static inner class ${type.signature()} cannot be interpreted (inner classes not implemented)")
-
-        if (node.anonymousClassDeclaration != null)
-            throw UnsupportedLanguageFeature("Anonymous classes are not implemented")
-
-        if (node.expression != null)
-            throw UnsupportedLanguageFeature("Scoped constructor calls not implemented")
-
-        push(invoke_special(node.resolveConstructorBinding().qualifiedSignature()))
-        if (binding.isVarargs) {
-            val regSize = binding.parameterTypes.size - 1
-
-            for (i in node.arguments().size-1 downTo regSize) {
-                push(arr_store)
-                add(node.arguments()[i] as Expression)
-                push(push(StackInt(i)))
-                push(dup)
-            }
-
-            push(arr_allocate(binding.parameterTypes.last().componentType.signature()))
-
-            node.arguments()
-                .take(regSize)
-                .reversed()
-                .forEach { add(it as Expression) }
-
-        } else {
-            node.arguments()
-                .reversed()
-                .forEach { add(it as Expression) }
+        if (scope?.resolveTypeBinding()?.isArray == true && method.name == "clone") {
+            frame.run(decode_expr(scope), arr_clone)
+            return
         }
 
-        push(dup)
-        push(obj_allocate(node.resolveTypeBinding().signature() as ClassTypeSignature))
+        val sig = method.qualifiedSignature()
+        val arguments = arguments(method, node.arguments())
 
-        return false
-    }
-
-    override fun visit(node: MethodInvocation): Boolean {
-        val binding = node.resolveMethodBinding()
-
-        if (binding.typeArguments.isNotEmpty() || binding.typeParameters.isNotEmpty())
-            Unit
-
-        if (binding.declaringClass.qualifiedName.contains("Dequeue"))
-            Unit
-
-        val qsig = binding.qualifiedSignature()
-
-        val isStatic = Modifier.isStatic(binding.modifiers)
-
-        if (binding != binding.methodDeclaration) {
-            if (binding.returnType.signature() !is PrimitiveTypeSignature) {
-                val rsig = binding.returnType.signature()
-                push(cast(rsig))
-            }
+        if (Modifier.isStatic(method.modifiers)) {
+            val effects = scope?.takeIf { it !is Name && it !is ThisExpression }?.let { listOf(decode_expr(it), pop) }.orEmpty()
+            frame.run(effects + arguments + invoke_static(sig) + result(method))
+            return
         }
 
-        if (isStatic) {
-            push(invoke_static(qsig))
-        } else {
-            push(invoke_virtual(qsig))
-        }
-
-        if (binding.isVarargs) {
-            val regSize = binding.parameterTypes.size - 1
-
-            for (i in node.arguments().size-1 downTo regSize) {
-                push(arr_store)
-                add(node.arguments()[i] as Expression)
-                push(push(StackInt(i)))
-                push(dup)
-            }
-
-            push(arr_allocate(binding.parameterTypes.last().componentType.signature()))
-
-            node.arguments()
-                .take(regSize)
-                .reversed()
-                .forEach { add(it as Expression) }
-
-        } else {
-            node.arguments()
-                .reversed()
-                .forEach { add(it as Expression) }
-        }
-
-        if (!isStatic) {
-            if (node.expression != null) {
-                add(node.expression)
-            } else {
-                push(load("this"))
-            }
-        }
-
-        return false
+        val receiver = if (scope != null) decode_expr(scope) else load_enclosing(enclosingType(node), method.declaringClass)
+        val invoke = if (Modifier.isPrivate(method.modifiers)) invoke_special(sig) else invoke_virtual(sig)
+        frame.run(listOf(receiver) + arguments + invoke + result(method))
     }
 
-    override fun visit(node: SuperMethodInvocation): Boolean {
-        val binding = node.resolveMethodBinding()
-        val qsig = binding.qualifiedSignature()
-
-        if (binding != binding.methodDeclaration) {
-            if (binding.returnType.signature() !is PrimitiveTypeSignature) {
-                val rsig = binding.returnType.signature()
-                push(cast(rsig))
-            }
-        }
-
-        push(invoke_virtual_super(qsig))
-
-        if (binding.isVarargs) {
-            val regSize = binding.parameterTypes.size - 1
-
-            for (i in node.arguments().size-1 downTo regSize) {
-                push(arr_store)
-                add(node.arguments()[i] as Expression)
-                push(push(StackInt(i)))
-                push(dup)
-            }
-
-            push(arr_allocate(binding.parameterTypes.last().componentType.signature()))
-
-            node.arguments()
-                .take(regSize)
-                .reversed()
-                .forEach { add(it as Expression) }
-
-        } else {
-            node.arguments()
-                .reversed()
-                .forEach { add(it as Expression) }
-        }
-
-        push(load("this"))
-
-        return false
-    }
-
-    override fun visit(node: ConstructorInvocation): Boolean {
-        val binding = node.resolveConstructorBinding()
-
-        push(invoke_special(node.resolveConstructorBinding().qualifiedSignature()))
-        if (binding.isVarargs) {
-            val regSize = binding.parameterTypes.size - 1
-
-            for (i in node.arguments().size-1 downTo regSize) {
-                push(arr_store)
-                add(node.arguments()[i] as Expression)
-                push(push(StackInt(i)))
-                push(dup)
-            }
-
-            push(arr_allocate(binding.parameterTypes.last().componentType.signature()))
-
-            node.arguments()
-                .take(regSize)
-                .reversed()
-                .forEach { add(it as Expression) }
-
-        } else {
-            node.arguments()
-                .reversed()
-                .forEach { add(it as Expression) }
-        }
-        push(load("this"))
-
-        return false
-    }
-
-    override fun visit(node: SuperConstructorInvocation): Boolean {
-        val binding = node.resolveConstructorBinding()
-
-        push(invoke_special(node.resolveConstructorBinding().qualifiedSignature()))
-        if (binding.isVarargs) {
-            val regSize = binding.parameterTypes.size - 1
-
-            for (i in node.arguments().size-1 downTo regSize) {
-                push(arr_store)
-                add(node.arguments()[i] as Expression)
-                push(push(StackInt(i)))
-                push(dup)
-            }
-
-            push(arr_allocate(binding.parameterTypes.last().componentType.signature()))
-
-            node.arguments()
-                .take(regSize)
-                .reversed()
-                .forEach { add(it as Expression) }
-
-        } else {
-            node.arguments()
-                .reversed()
-                .forEach { add(it as Expression) }
-        }
-        push(load("this"))
-
-        return false
-    }
-
-    override fun visit(node: ArrayCreation): Boolean {
-
-        if (node.initializer != null) {
-            for (i in node.initializer.expressions().size-1 downTo 0) {
-                val arg = node.initializer.expressions()[i] as Expression
-
-                push(arr_store)
-                push(decode_expr(arg))
-                push(push(StackInt(i)))
-                push(dup)
-            }
-        }
-
-        push(arr_allocate(node.resolveTypeBinding().componentType.signature()))
-        return false
-    }
-
-    override fun visit(node: ArrayInitializer): Boolean {
-
-        for (i in node.expressions().size-1 downTo 0) {
-            val arg = node.expressions()[i] as Expression
-
-            push(arr_store)
-            push(decode_expr(arg))
-            push(push(StackInt(i)))
-            push(dup)
-        }
-
-        push(arr_allocate(node.resolveTypeBinding().componentType.signature()))
-        return false
-    }
-
-    //  Conditional
-
-    override fun visit(node: ConditionalExpression): Boolean {
-        push(conditional_ternary(node.thenExpression, node.elseExpression))
-        add(node.expression)
-
-        return false
-    }
-
-    //  Assignment & Operators
-
-    var isAssignmentTarget = false
-    fun assigning(handle: () -> Unit) {
-        isAssignmentTarget = true
-        handle()
-        isAssignmentTarget = false
-    }
-
-    override fun visit(node: Assignment): Boolean {
-
-        // Assignment are expressions - returns the lhs
-        add(node.leftHandSide)
-
-        // Put the store/put instruction in
-        assigning {
-            node.leftHandSide.accept(this)
-        }
-
-        when (node.operator) {
-            Assignment.Operator.ASSIGN -> {
-                add(node.rightHandSide)
-            }
-
-            Assignment.Operator.PLUS_ASSIGN -> {
-                push(add)
-                add(node.rightHandSide)
-                add(node.leftHandSide)
-            }
-
-            Assignment.Operator.MINUS_ASSIGN -> {
-                push(sub)
-                add(node.rightHandSide)
-                add(node.leftHandSide)
-            }
-
-            Assignment.Operator.TIMES_ASSIGN -> {
-                push(mul)
-                add(node.rightHandSide)
-                add(node.leftHandSide)
-            }
-
-            Assignment.Operator.DIVIDE_ASSIGN -> {
-                push(div)
-                add(node.rightHandSide)
-                add(node.leftHandSide)
-            }
-
-            Assignment.Operator.REMAINDER_ASSIGN -> {
-                push(mod)
-                add(node.rightHandSide)
-                add(node.leftHandSide)
-            }
-
-            Assignment.Operator.BIT_AND_ASSIGN -> {
-                push(and)
-                add(node.rightHandSide)
-                add(node.leftHandSide)
-            }
-
-            else -> TODO()
-        }
-
-        return false
-    }
-
-    override fun visit(node: PrefixExpression): Boolean {
-        when (node.operator) {
-            PrefixExpression.Operator.INCREMENT -> {
-                add(node.operand)
-                assigning { node.operand.accept(this) }
-                push(add)
-                push(push(StackInt(1)))
-                add(node.operand)
-            }
-
-            PrefixExpression.Operator.DECREMENT -> {
-                add(node.operand)
-                assigning { node.operand.accept(this) }
-                push(sub)
-                push(push(StackInt(1)))
-                add(node.operand)
-            }
-
-            PrefixExpression.Operator.PLUS -> {
-                TODO()  // Converts to int
-            }
-
-            PrefixExpression.Operator.MINUS -> {
-                push(mul)
-                push(push(StackInt(-1)))
-                add(node.operand, true)
-            }
-
-            PrefixExpression.Operator.COMPLEMENT -> {
-                TODO() // Bitwise complement
-            }
-
-            PrefixExpression.Operator.NOT -> {
-                push(not)
-                add(node.operand)
-            }
-
-            else -> throw IllegalArgumentException("Unknown prefix operator ${node.operator}")
-        }
-
-        return false
-    }
-
-    override fun visit(node: PostfixExpression): Boolean {
-        assigning {
-            node.operand.accept(this)
-        }
-
-        when (node.operator) {
-            PostfixExpression.Operator.INCREMENT -> {
-                push(add)
-                push(push(StackInt(1)))
-                add(node.operand)
-                add(node.operand)
-            }
-
-            PostfixExpression.Operator.DECREMENT -> {
-                push(sub)
-                push(push(StackInt(1)))
-                add(node.operand)
-                add(node.operand)
-            }
-
-            else -> throw IllegalArgumentException("Unknown PostfixExpression.Operator ${node.operator}")
-        }
-
-        return false
-    }
-
-    override fun visit(node: InfixExpression): Boolean {
-        val operator = when (node.operator) {
-            InfixExpression.Operator.TIMES -> mul
-            InfixExpression.Operator.DIVIDE -> div
-            InfixExpression.Operator.REMAINDER -> mod
-            InfixExpression.Operator.PLUS -> add
-            InfixExpression.Operator.MINUS -> sub
-            InfixExpression.Operator.LEFT_SHIFT -> shl
-            InfixExpression.Operator.RIGHT_SHIFT_SIGNED -> shr
-            InfixExpression.Operator.RIGHT_SHIFT_UNSIGNED -> ushr
-            InfixExpression.Operator.LESS -> less
-            InfixExpression.Operator.GREATER -> greater
-            InfixExpression.Operator.LESS_EQUALS -> lessequals
-            InfixExpression.Operator.GREATER_EQUALS -> greaterequals
-            InfixExpression.Operator.EQUALS -> equals
-            InfixExpression.Operator.NOT_EQUALS -> notequals
-            InfixExpression.Operator.XOR -> xor
-            InfixExpression.Operator.OR -> or
-            InfixExpression.Operator.AND -> and
-            InfixExpression.Operator.CONDITIONAL_OR -> or
-            InfixExpression.Operator.CONDITIONAL_AND -> and
-
-            else -> throw IllegalArgumentException("Unknown InfixExpression.Operator")
-        }
-
-        val expressions = (listOf(node.leftOperand, node.rightOperand) + node.extendedOperands()).map { it as Expression }
-
-        push(operator)
-        add(expressions.last(), true)
-
-        if (expressions.size > 2) {
-            expressions.drop(1)
-                .dropLast(1)
-                .reversed()
-                .forEach { expression ->
-                    push(operator)
-                    add(expression, true)
-                }
-        }
-
-        add(expressions.first())
-
-        return false
-    }
-
-    //  Accessors
-
-    override fun visit(node: ArrayAccess): Boolean {
-        if (isAssignmentTarget) {
-            push(arr_store_rev)
-            add(node.array)
-            add(node.index)
-        } else {
-            push(arr_load)
-            add(node.index)
-            add(node.array)
-        }
-
-        return false
-    }
-
-    override fun visit(node: FieldAccess): Boolean {
-        val binding = node.resolveFieldBinding()
-
-        if (binding.isEnumConstant)
-            TODO()
-
-        if (isAssignmentTarget) {
-            if (Modifier.isStatic(binding.modifiers)) {
-                push(stat_put(binding.declaringClass.signature() as ClassTypeSignature, node.name.identifier, node.resolveTypeBinding().signature()))
-            } else {
-                push(obj_put(binding.name, binding.type.signature()))
-                if (node.expression != null) add(node.expression)
-                else push(load("this"))
-            }
-        } else {
-            if (node.expression.resolveTypeBinding().isArray && node.name.identifier == "length") {
-                push(arr_length)
-                node.expression.accept(this)
-            } else if (Modifier.isStatic(binding.modifiers)) {
-                push(stat_get(binding.declaringClass.signature() as ClassTypeSignature, node.name.identifier, node.resolveTypeBinding().signature()))
-            } else {
-                push(obj_get(binding.name, binding.type.signature()))
-                if (node.expression != null) add(node.expression)
-                else push(load("this"))
-            }
-        }
-
-        return false
-    }
-
-    override fun visit(node: SuperFieldAccess): Boolean {
-        if (node.qualifier != null) throw NotImplementedError("qualified super field access not implemented")
-
-        val binding = node.resolveFieldBinding()
-
-        push(obj_get(binding.name, binding.type.signature()))
-        push(load("this"))
-
-        return false
-    }
-
-    override fun visit(node: SimpleName): Boolean {
-        val binding = node.resolveBinding()
-        val type = node.resolveTypeBinding()
-
-        if (isAssignmentTarget) {
-
-            if (binding is IVariableBinding) {
-                if (binding.isParameter) {
-                    push(store(node.identifier, type.signature()))
-                } else if (binding.isField) {
-                    if (Modifier.isStatic(binding.modifiers)) {
-                        push(stat_put(binding.declaringClass.signature() as ClassTypeSignature, node.identifier, type.signature()))
-                    } else {
-                        push(obj_put(node.identifier, type.signature()))
-                        push(load("this"))
-                    }
-                } else if (binding.isEnumConstant) {
-                    TODO()
-                } else /* Probably a local */ {
-                    push(store(node.identifier, type.signature()))
-                }
-            } else {
-                TODO()
-            }
-
-        } else {
-
-            if (binding is IVariableBinding) {
-                if (binding.isParameter) {
-                    push(load(node.identifier, type.signature()))
-                } else if (binding.isField) {
-                    if (Modifier.isStatic(binding.modifiers)) {
-                        push(stat_get(binding.declaringClass.signature() as ClassTypeSignature, node.identifier, type.signature()))
-                    } else {
-                        push(obj_get(node.identifier, type.signature()))
-                        push(load("this"))
-                    }
-                } else if (binding.isEnumConstant) {
-                    TODO()
-                } else /* Probably a local */ {
-                    push(load(node.identifier, type.signature()))
-                }
-            } else {
-                TODO()
-            }
-
-        }
-
-        return false
-    }
-
-    override fun visit(node: QualifiedName): Boolean {
-        val binding = node.resolveBinding()
-
-        if (isAssignmentTarget) {
-            if (binding is IVariableBinding) {
-                if (binding.isField) {
-                    if (Modifier.isStatic(binding.modifiers)) {
-                        push(stat_put(binding.declaringClass.signature() as ClassTypeSignature, node.name.identifier, node.resolveTypeBinding().signature()))
-                    } else {
-                        push(obj_put(binding.name, binding.type.signature()))
-                        if (node.qualifier != null) add(node.qualifier)
-                        else push(load("this"))
-                    }
-                } else {
-                    TODO()
-                }
-            } else {
-                TODO()
-            }
-        } else {
-            if (node.qualifier.resolveTypeBinding().isArray && node.name.identifier == "length") {
-                push(arr_length)
-                node.qualifier.accept(this)
-            } else if (binding is IVariableBinding) {
-                if (binding.isEnumConstant) {
-                    push(stat_get(binding.declaringClass.signature() as ClassTypeSignature, node.name.identifier, node.resolveTypeBinding().signature()))
-                } else if (binding.isField) {
-                    if (Modifier.isStatic(binding.modifiers)) {
-                        push(stat_get(binding.declaringClass.signature() as ClassTypeSignature, node.name.identifier, node.resolveTypeBinding().signature()))
-                    } else {
-                        push(obj_get(binding.name, binding.type.signature()))
-                        if (node.qualifier != null) add(node.qualifier)
-                        else push(load("this"))
-                    }
-                } else {
-                    TODO()
-                }
-            } else {
-
-                val qbinding = node.qualifier.resolveBinding()
-                if (qbinding is IVariableBinding) {
-                    if (node.name.identifier == "length") {
-                        push(arr_length)
-                        node.qualifier.accept(this)
-                    }
-                } else
-                    TODO()
-            }
-        }
-
-        return false
-    }
-
-    //  Literals
-
-    override fun visit(node: BooleanLiteral): Boolean {
-        push(ldc_boolean(node.booleanValue()))
-        return false
-    }
-
-    override fun visit(node: CharacterLiteral): Boolean {
-        push(ldc_char(node.escapedValue.first()))
-        return false
-    }
-
-    override fun visit(node: NullLiteral): Boolean {
-        push(ldc_null)
-        return false
-    }
-
-    override fun visit(node: NumberLiteral): Boolean {
-        push(ldc_number(node.token, node.resolveTypeBinding().signature() as PrimitiveTypeSignature))
-        return false
-    }
-
-    override fun visit(node: StringLiteral): Boolean {
-        push(ldc_string(node.escapedValue))
-        return false
-    }
-
-    override fun visit(node: TypeLiteral): Boolean {
-        push(ldc_type(node.type.resolveBinding().signature()))
-        return false
-    }
-
-    //  Type Based
-
-    override fun visit(node: ThisExpression): Boolean {
-        if (node.qualifier != null)
-            throw IllegalArgumentException("Scoped this not implemented")
-
-        push(load("this"))
-        return false
-    }
-
-    override fun visit(node: CastExpression): Boolean {
-        push(cast(node.type.resolveBinding().signature()))
-        add(node.expression)
-
-        return false
-    }
-
-    override fun visit(node: InstanceofExpression): Boolean {
-        push(instanceof(node.rightOperand.resolveBinding().signature() as ClassTypeSignature))
-        add(node.leftOperand)
-
-        return false
-    }
-
-    //  Functional
-
-    override fun visit(node: LambdaExpression): Boolean {
-        throw UnsupportedLanguageFeature("Lambda expressions are not supported")
-    }
-
-    override fun visit(node: CreationReference): Boolean {
-        throw UnsupportedLanguageFeature("Method references are not supported")
-    }
-
-    override fun visit(node: ExpressionMethodReference): Boolean {
-        throw UnsupportedLanguageFeature("Method references are not supported")
-    }
-
-    override fun visit(node: SuperMethodReference): Boolean {
-        throw UnsupportedLanguageFeature("Method references are not supported")
-    }
-
-    override fun visit(node: TypeMethodReference): Boolean {
-        throw UnsupportedLanguageFeature("Method references are not supported")
-    }
-
-    //  Not used
-
-    override fun visit(node: TypeDeclarationStatement): Boolean {
-        return false
+    private fun superCall(frame: InterpretedExecutionFrame, node: SuperMethodInvocation) {
+        val method = node.resolveMethodBinding() ?: unsupported(node, "The call $node")
+        val context = enclosingType(node)
+
+        // Either Interface.super.method() or Outer.super.method()
+        val qualifier = node.qualifier?.resolveTypeBinding()
+        val receiver = if (qualifier == null || qualifier.isInterface) self(node) else load_enclosing(context, qualifier)
+
+        val invoke = if (Modifier.isStatic(method.modifiers)) invoke_static(method.qualifiedSignature()) else invoke_special(method.qualifiedSignature())
+        val arguments = arguments(method, node.arguments())
+        frame.run((if (invoke is invoke_static) arguments else listOf(receiver) + arguments) + invoke + result(method))
     }
 }

@@ -26,7 +26,7 @@ class TypeBindingClassTypeDescriptor (
     override val methods: Map<String, MethodDescriptor>
 
     init {
-        if (!(binding.isClass || binding.isInterface || binding.isEnum))
+        if (!(binding.isClass || binding.isInterface || binding.isEnum || binding.isAnonymous))
             throw IllegalArgumentException("${binding.qualifiedName} is not a class type")
 
         this.signature = binding.signature() as ClassTypeSignature
@@ -50,6 +50,23 @@ class MethodBindingMethodDescriptor (
 
     override val exceptions: List<ClassTypeSignature>
 
+    /**
+     * Signatures, other than this method's own, of methods it overrides. They differ where generics
+     * or a covariant return type are involved, for which a compiler would make bridge methods.
+     */
+    val overridden: Set<String> by lazy {
+        if (binding.isConstructor || Modifier.isStatic(binding.modifiers) || Modifier.isPrivate(binding.modifiers)) emptySet()
+        else supertypes(binding.declaringClass)
+            .flatMap { it.declaredMethods.asSequence() }
+            .filter { it.name == binding.name && binding.overrides(it) }
+            .map { it.signature().toString() }
+            .filter { it != binding.signature().toString() }
+            .toSet()
+    }
+
+    private fun supertypes(type: ITypeBinding): Sequence<ITypeBinding> =
+        (sequenceOf(type.superclass) + type.interfaces.asSequence()).filterNotNull().flatMap { sequenceOf(it) + supertypes(it) }
+
     override val isStatic: Boolean
     override val isAbstract: Boolean
     override val isVararg: Boolean
@@ -72,6 +89,8 @@ class VariableBindingFieldDescriptor (
     override val type: TypeSignature
 
     override val isStatic: Boolean
+
+    override val constant: Any? get() = binding.constantValue
 
     init {
         this.name = binding.name

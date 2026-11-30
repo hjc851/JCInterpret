@@ -29,8 +29,8 @@ class SymbolicProgramTest {
         one("if else", "if (n > 2) r = 1; else r = 2;", paths = 2),
         one("ternary", "r = n > 2 ? 1 : 2;", paths = 2),
         one("independent ifs", "r = 0; if (n > 0) r += 1; if (n > 2) r += 10;"),
-        one("repeated condition", "r = 0; if (n > 0) r += 1; if (n > 0) r += 10;", ENGINE, paths = 2),
-        one("negated condition", "r = 0; if (n > 0) r += 1; if (!(n > 0)) r += 10;", ENGINE, paths = 2),
+        one("repeated condition", "r = 0; if (n > 0) r += 1; if (n > 0) r += 10;", paths = 2),
+        one("negated condition", "r = 0; if (n > 0) r += 1; if (!(n > 0)) r += 10;", paths = 2),
         one("equality", "if (n == 2) r = 1; else r = 2;"),
         one("inequality", "if (n != 2) r = 1; else r = 2;"),
         one("no branch", "r = n + 1;", paths = 1),
@@ -44,41 +44,40 @@ class SymbolicProgramTest {
     @TestFactory
     fun connectives() = listOf(
         two("and", "if (x > 0 && y > 0) r = 1; else r = 2;"),
-        two("or", "if (x > 0 || y > 0) r = 1; else r = 2;", ENGINE),
-        two("mixed", "if (x > 0 || y > 0 && x < y) r = 1; else r = 2;", ENGINE),
+        two("or", "if (x > 0 || y > 0) r = 1; else r = 2;"),
+        two("mixed", "if (x > 0 || y > 0 && x < y) r = 1; else r = 2;"),
         logic("boolean and", "if (x && y) r = 1; else r = 2;"),
-        logic("boolean or", "if (x || y) r = 1; else r = 2;", ENGINE),
-        logic("boolean xor", "if (x ^ y) r = 1; else r = 2;", ENGINE),
+        logic("boolean or", "if (x || y) r = 1; else r = 2;"),
+        logic("boolean xor", "if (x ^ y) r = 1; else r = 2;"),
         logic("not", "if (!x) r = 1; else r = 2;"),
-        two("short-circuit side effect", "int i = 0; if (x > 0 && i++ == 0 && y > 0) r = i; else r = 10 + i;", ENGINE),
-        two("division guarded", "if (y != 0 && x / y > 0) r = 1; else r = 2;", ENGINE)
+        two("short-circuit side effect", "int i = 0; if (x > 0 && i++ == 0 && y > 0) r = i; else r = 10 + i;"),
+        two("division guarded", "if (y != 0 && x / y > 0) r = 1; else r = 2;")
     )
 
     @TestFactory
     fun switches() = listOf(
-        one("switch", "switch (n) { case 1: r = 10; break; case 2: r = 20; break; default: r = 99; break; }", ENGINE),
-        one("without default", "r = 0; switch (n) { case 1: r = 10; break; case 2: r = 20; break; }", ENGINE),
-        one("fallthrough", "int k = 0; switch (n) { case 1: k += 1; case 2: k += 10; break; default: k += 100; } r = k;", ENGINE),
-        one("default first", "switch (n) { default: r = 99; break; case 1: r = 10; break; }", ENGINE)
+        one("switch", "switch (n) { case 1: r = 10; break; case 2: r = 20; break; default: r = 99; break; }"),
+        one("without default", "r = 0; switch (n) { case 1: r = 10; break; case 2: r = 20; break; }"),
+        one("fallthrough", "int k = 0; switch (n) { case 1: k += 1; case 2: k += 10; break; default: k += 100; } r = k;"),
+        one("default first", "switch (n) { default: r = 99; break; case 1: r = 10; break; }")
     )
 
     // Inputs stay below the default bound of 10 iterations, past which a path is truncated
     @TestFactory
     fun loops() = listOf(
-        one("for", "int k = 0; for (int i = 0; i < n; i++) k += 2; r = k;", ENGINE),
-        one("while", "int k = 0; while (k < n) k++; r = k;", ENGINE),
-        one("do while", "int k = 0; do { k++; } while (k < n); r = k;", ENGINE),
-        one("branch inside concrete for", "int k = 0; for (int i = 0; i < 3; i++) { if (n > i) k += 100; k++; } r = k;", ENGINE),
-        one("branch inside foreach", "int k = 0; for (int v : new int[] {1, 2, 3}) { if (n > v) k += 100; k++; } r = k;", ENGINE),
-        one("branch inside long for", "int k = 0; for (int i = 0; i < 9; i++) { if (i == 5 && n > 2) k += 100; k++; } r = k;", ENGINE),
+        one("for", "int k = 0; for (int i = 0; i < n; i++) k += 2; r = k;"),
+        one("while", "int k = 0; while (k < n) k++; r = k;"),
+        one("do while", "int k = 0; do { k++; } while (k < n); r = k;"),
+        one("branch inside concrete for", "int k = 0; for (int i = 0; i < 3; i++) { if (n > i) k += 100; k++; } r = k;"),
+        one("branch inside foreach", "int k = 0; for (int v : new int[] {1, 2, 3}) { if (n > v) k += 100; k++; } r = k;"),
+        one("branch inside long for", "int k = 0; for (int i = 0; i < 9; i++) { if (i == 5 && n > 2) k += 100; k++; } r = k;"),
         one("break on symbolic", "int k = 0; for (int i = 0; i < 5; i++) { if (i == n) break; k++; } r = k;"),
-        one("continue on symbolic", "int k = 0; for (int i = 0; i < 5; i++) { if (i == n) continue; k++; } r = k;", ENGINE),
+        one("continue on symbolic", "int k = 0; for (int i = 0; i < 5; i++) { if (i == n) continue; k++; } r = k;"),
         Programs.symbolic(
             "array length bound",
             "public class T { static int r; public static void main(String[] a) { int k = 0; for (int i = 0; i < a.length; i++) k++; r = k; } }",
             listOf(Array<String>::class.java),
-            listOf(0, 1, 2, 3).map { listOf<Any?>(Array(it) { "x" }) },
-            ENGINE
+            listOf(0, 1, 2, 3).map { listOf<Any?>(Array(it) { "x" }) }
         )
     )
 
@@ -87,6 +86,6 @@ class SymbolicProgramTest {
         one("conditional throw", "try { if (n > 2) throw new RuntimeException(); r = 1; } catch (RuntimeException e) { r = 2; }"),
         one("uncaught on one path", "r = 1; if (n > 2) throw new IllegalStateException();"),
         one("finally after fork", "int k = 0; try { if (n > 2) k = 1; } finally { k += 10; } r = k;"),
-        one("return in try", "r = f(n);", ENGINE, members = "static int g; static int f(int x) { try { if (x > 2) return 1; } finally { g = 5; } return 2; }")
+        one("return in try", "r = f(n);", members = "static int g; static int f(int x) { try { if (x > 2) return 1; } finally { g = 5; } return 2; }")
     )
 }

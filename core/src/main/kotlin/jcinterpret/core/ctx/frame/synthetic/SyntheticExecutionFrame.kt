@@ -1,6 +1,6 @@
 package jcinterpret.core.ctx.frame.synthetic
 
-import jcinterpret.core.control.ClassAreaFault
+import jcinterpret.core.control.RetryFault
 import jcinterpret.core.ctx.ExecutionContext
 import jcinterpret.core.ctx.frame.ExecutionFrame
 import jcinterpret.core.memory.stack.StackValue
@@ -23,7 +23,7 @@ class SyntheticExecutionFrame (
 
         try {
             instruction.execute(ctx, this)
-        } catch (e: ClassAreaFault) {
+        } catch (e: RetryFault) {
             instructions.push(instruction)
             throw e
         }

@@ -1,11 +1,11 @@
 package jcinterpret.core.ctx.meta
 
-import jcinterpret.core.descriptors.ClassTypeDescriptor
 import jcinterpret.core.ctx.ExecutionContext
-import jcinterpret.core.trace.TraceRecord
+import jcinterpret.core.descriptors.ClassTypeDescriptor
 import jcinterpret.core.memory.heap.Field
+import jcinterpret.core.trace.TraceRecord
+import jcinterpret.signature.ClassTypeSignature
 import jcinterpret.signature.MethodSignature
-import jcinterpret.signature.QualifiedMethodSignature
 import jcinterpret.signature.TypeSignature
 
 class ClassType(
@@ -13,68 +13,53 @@ class ClassType(
     val descriptor: ClassTypeDescriptor,
     val staticFields: MutableMap<String, Field>,
     val staticMethods: MutableMap<String, Method>,
-    val virtualMethods: MutableMap<String, Method>
+    val virtualMethods: MutableMap<String, Method>,
+    /** Whether static initialisers have been run, or at least started. */
+    var initialised: Boolean
 ) {
+    /** Those of a library class are created when first used. */
     fun getStaticField(ctx: ExecutionContext, name: String, fieldType: TypeSignature): Field = staticFields.getOrPut(name) {
-        val value = ctx.heapArea.allocateSymbolic(ctx, fieldType)
+        val value = ctx.heapArea.allocateSymbolic(ctx, fieldType, mayBeNull = false)
         ctx.records.add(TraceRecord.DefaultStaticFieldValue(descriptor.signature, name, value))
         Field(name, fieldType, value)
     }
 
-    fun resolveStaticMethod(sig: MethodSignature): Method {
-        try {
-            return tryResolveStaticMethod(sig)!!
-        } catch (e: Exception) {
-            throw e
-        }
-    }
+    private val superclass get() = descriptor.superclass?.let { classArea.getClass(it) }
+    private val interfaces get() = descriptor.interfaces.map { classArea.getClass(it) }
 
-    fun tryResolveStaticMethod(sig: MethodSignature): Method? {
-        return staticMethods[sig.toString()]
-    }
+    fun resolveStaticMethod(sig: MethodSignature): Method =
+        generateSequence(this) { it.superclass }.firstNotNullOfOrNull { it.staticMethods[sig.toString()] }
+            ?: throw NoSuchMethodException("${descriptor.signature}$sig")
 
-    fun resolveSpecialMethod(sig: QualifiedMethodSignature): Method {
-        try {
-            return virtualMethods[sig.methodSignature.toString()]!!
-        } catch (e: Exception) {
-            throw e
-        }
-    }
+    fun resolveSpecialMethod(sig: MethodSignature): Method = tryResolveVirtualMethod(sig)
+        ?: throw NoSuchMethodException("${descriptor.signature}$sig")
 
-    fun resolveVirtualMethod(sig: MethodSignature): Method = try {
-        tryResolveVirtualMethod(sig)!!
-    } catch (e: Exception) {
-        System.err.println("Cannot resolve ${sig}")
-        e.printStackTrace()
+    fun resolveVirtualMethod(sig: MethodSignature): Method = resolveSpecialMethod(sig)
 
-        val spr = this.classArea.getClass(this.descriptor.superclass!!)
-        val ifaces = this.descriptor.interfaces.map { this.classArea.getClass(it) }
-
-        throw e
-    }
-
+    /** Superclasses come before interfaces, and an interface method with a body before one without. */
     fun tryResolveVirtualMethod(sig: MethodSignature): Method? {
-        val sigstr = sig.toString()
+        val key = sig.toString()
+        val classes = generateSequence(this) { it.superclass }.toList()
+        val declared = classes.firstNotNullOfOrNull { it.virtualMethods[key] }
+        if (declared != null && !declared.desc.isAbstract) return declared
 
-        if (virtualMethods.contains(sigstr)) return virtualMethods[sigstr]
-
-        for (iface in descriptor.interfaces) {
-            val ifacedesc = classArea.getClass(iface)
-            val method = ifacedesc.tryResolveVirtualMethod(sig)
-            if (method != null) return method
-//            if (ifacedesc.virtualMethods.containsKey(sigstr)) {
-//                val method = ifacedesc.virtualMethods[sigstr]!!
-//                return method
-//            }
-        }
-
-        val sclasssig = descriptor.superclass
-        if (sclasssig != null) {
-            val sclass = classArea.getClass(sclasssig)
-            val method = sclass.tryResolveVirtualMethod(sig)
-            if (method != null) return method
-        }
-
-        return null
+        val all = classes.flatMap { it.interfaceMethods(key) }
+        // A method is overridden by those of interfaces that extend the one declaring it
+        val inherited = all.filter { method -> all.none { it !== method && overrides(it, method) } }
+        return inherited.firstOrNull { !it.desc.isAbstract } ?: declared ?: inherited.firstOrNull()
+            ?: if (sig.name != "<init>") objectMethod(key) else null
     }
+
+    private fun overrides(method: Method, other: Method): Boolean =
+        method.sig.declaringClassSignature != other.sig.declaringClassSignature &&
+        classArea.getClass(method.sig.declaringClassSignature).extends(other.sig.declaringClassSignature)
+
+    private fun extends(type: ClassTypeSignature): Boolean =
+        descriptor.signature == type || interfaces.any { it.extends(type) }
+
+    private fun interfaceMethods(key: String): List<Method> =
+        interfaces.flatMap { listOfNotNull(it.virtualMethods[key]) + it.interfaceMethods(key) }
+
+    /** Interfaces do not have a superclass, but can be used as an `Object`. */
+    private fun objectMethod(key: String): Method? = classArea.classes["Ljava/lang/Object;"]?.virtualMethods?.get(key)
 }

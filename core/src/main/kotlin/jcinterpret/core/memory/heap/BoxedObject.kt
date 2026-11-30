@@ -20,7 +20,7 @@ abstract class BoxedObject<T> (
     val value: T
 ): ObjectType(id, type, mutableMapOf()) {
 
-    override fun getField(name: String, type: TypeSignature, intent: Intent, ctx: ExecutionContext): Field {
+    override fun getField(owner: ClassTypeSignature, name: String, type: TypeSignature, intent: Intent, ctx: ExecutionContext): Field {
         throw IllegalStateException("Boxed values do not have fields")
     }
 }
@@ -82,9 +82,16 @@ data class CompositeStringValue(val lhs: StringValue, val rhs: StringValue): Str
         return "#CS:" + System.identityHashCode(this) // lhs.label() + " + " + rhs.label()
     }
 
+    @Transient private var hash = 0
+
     override fun hashCode(): Int {
-        return System.identityHashCode(this)
+        if (hash == 0) hash = lhs.hashCode() * 31 + rhs.hashCode()
+        return hash
     }
+
+    override fun equals(other: Any?): Boolean = this === other || (
+        other is CompositeStringValue && hashCode() == other.hashCode() && lhs == other.lhs && rhs == other.rhs
+    )
 }
 
 @JsonTypeInfo(use= JsonTypeInfo.Id.CLASS, include= JsonTypeInfo.As.PROPERTY, property="@class")

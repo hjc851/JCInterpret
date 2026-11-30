@@ -93,7 +93,7 @@ object TraceFeatureExtractor {
         // EntryPoint
         val em = records.first { it is TraceRecord.EntryMethod } as TraceRecord.EntryMethod
         val es = records.singleOrNull { it is TraceRecord.EntryScope } as TraceRecord.EntryScope?
-        val est = es?.let { heap.dereference(it.ref) }
+        val est = es?.let { heap.peek(it.ref) }
         val epars = records.filterIsInstance<TraceRecord.EntryParameter>();
 
         features[FeatureType.ENTRYPOINT] = listOf(
@@ -124,7 +124,7 @@ object TraceFeatureExtractor {
             }().toTypedArray(),
 
             *epars.filter { it.ref is StackReference }
-                .map { heap.dereference(it.ref as StackReference) }
+                .map { heap.peek(it.ref as StackReference) }
                 .groupBy { it.type }
                 .map { NumericFeature("ENTRYPOINT_HEAPTYPE_${it.key}_COUNT", it.value.size) }
                 .toTypedArray()
@@ -215,7 +215,7 @@ object TraceFeatureExtractor {
                 .toTypedArray(),
 
             *syntheticValues.filter { it.result is StackReference }
-                .map { heap.dereference(it.result as StackReference) to it }
+                .map { heap.peek(it.result as StackReference) to it }
                 .groupBy { it.first.type.toString() }
                 .map { NumericFeature("EXEC_SYNTHESISED_HEAPTYPE_${it.key}_COUNT", it.value.count()) }
                 .toTypedArray()
@@ -249,7 +249,7 @@ object TraceFeatureExtractor {
                 .toTypedArray(),
 
             *staticFieldPut.filter { it.newValue is StackReference }
-                .map { heap.dereference(it.newValue as StackReference) to it }
+                .map { heap.peek(it.newValue as StackReference) to it }
                 .groupBy { it.first.type }
                 .map { NumericFeature("FIELD_STATIC_ASSIGNMENT_HEAPTYPE_${it.key}_COUNT", it.value.count()) }
                 .toTypedArray(),
@@ -262,13 +262,13 @@ object TraceFeatureExtractor {
             // Instance
             NumericFeature("FIELD_INSTANCE_ASSIGNMENT_COUNT", instanceFieldPut.count()),
 
-            *instanceFieldPut.map { heap.dereference(it.ref) to it }
+            *instanceFieldPut.map { heap.peek(it.ref) to it }
                 .toSet()
                 .groupBy { it.first.type }
                 .map { NumericFeature("FIELD_INSTANCE_ASSIGNMENT_${it.key}_COUNT", it.value.count()) }
                 .toTypedArray(),
 
-            *instanceFieldPut.map { heap.dereference(it.ref) to it }
+            *instanceFieldPut.map { heap.peek(it.ref) to it }
                 .groupBy { it.first.type }
                 .map { NumericFeature("FIELD_INSTANCE_ASSIGNMENT_${it.key}_COUNT", it.value.count()) }
                 .toTypedArray(),
@@ -278,12 +278,12 @@ object TraceFeatureExtractor {
                 .toTypedArray(),
 
             *instanceFieldPut.filter { it.newValue is StackReference }
-                .map { heap.dereference(it.newValue as StackReference) to it }
+                .map { heap.peek(it.newValue as StackReference) to it }
                 .groupBy { it.first.type }
                 .map { NumericFeature("FIELD_INSTANCE_ASSIGNMENT_HEAPTYPE_${it.key}_COUNT", it.value.count()) }
                 .toTypedArray(),
 
-            *defaultInstanceFieldValue.map { heap.dereference(it.ref) to it }
+            *defaultInstanceFieldValue.map { heap.peek(it.ref) to it }
                 .groupBy { it.first.type }
                 .map { NumericFeature("FIELD_INSTANCE_SYNTHESISED_${it.key}_COUNT", it.value.count()) }
                 .toTypedArray()
@@ -297,7 +297,7 @@ object TraceFeatureExtractor {
             NumericFeature("ARRAY_PUT_COUNT", arrayPut.count()),
             NumericFeature("ARRAY_GET_COUNT", arrayGet.count()),
 
-            *arrayPut.map { heap.dereference(it.ref) to it }
+            *arrayPut.map { heap.peek(it.ref) to it }
                 .groupBy { it.first.type }
                 .map { NumericFeature("ARRAY_PUT_ARRTYPE_${it.key}_COUNT", it.value.count()) }
                 .toTypedArray(),
@@ -306,7 +306,7 @@ object TraceFeatureExtractor {
                 .map { NumericFeature("ARRAY_PUT_STACKTYPE_${it.key}_COUNT", it.value.count()) }
                 .toTypedArray(),
 
-            *arrayGet.map { heap.dereference(it.ref) to it }
+            *arrayGet.map { heap.peek(it.ref) to it }
                 .groupBy { it.first.type }
                 .map { NumericFeature("ARRAY_GET_ARRTYPE_${it.key}_COUNT", it.value.count()) }
                 .toTypedArray(),
@@ -358,7 +358,7 @@ object TraceFeatureExtractor {
 
             *stringification.map { it.value }
                 .filterIsInstance<StackReference>()
-                .map { heap.dereference(it) }
+                .map { heap.peek(it) }
                 .groupBy { it.type }
                 .map { NumericFeature("STRING_TRANSFORM_STRINGIFICATION_HEAPTYPE_${it.key}_COUNT", it.value.count()) }
                 .toTypedArray()

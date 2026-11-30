@@ -1,20 +1,29 @@
 package jcinterpret.core.ctx.frame.interpreted
 
-import jcinterpret.core.control.ReturnException
-import jcinterpret.core.control.ThrowException
 import jcinterpret.core.ctx.ExecutionContext
+import jcinterpret.core.ctx.Operators
 import jcinterpret.core.ctx.frame.Instruction
-import jcinterpret.core.descriptors.signature
-import jcinterpret.core.memory.heap.*
+import jcinterpret.core.ctx.meta.Intrinsics
+import jcinterpret.core.descriptors.PrimitiveTypeDescriptor
+import jcinterpret.core.memory.heap.ConcreteObject
+import jcinterpret.core.memory.heap.ConcreteStringValue
+import jcinterpret.core.memory.heap.BoxedStringObject
+import jcinterpret.core.memory.heap.ObjectType
+import jcinterpret.core.memory.heap.SymbolicArray
 import jcinterpret.core.memory.stack.*
 import jcinterpret.core.trace.TraceRecord
 import jcinterpret.signature.*
 import org.eclipse.jdt.core.dom.*
-import java.lang.reflect.Modifier
-import java.util.*
 
+/**
+ * One step of a method. Instructions are shared by the paths that a fork makes, so must not change.
+ * An instruction that may need a class to be loaded or initialised has to check that before it
+ * takes operands, as it will be executed again.
+ */
 abstract class InterpretedInstruction: Instruction() {
     abstract fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame)
+
+    override fun toString(): String = javaClass.simpleName
 }
 
 //
@@ -22,473 +31,309 @@ abstract class InterpretedInstruction: Instruction() {
 //
 
 class decode_stmt(val stmt: Statement): InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        stmt.accept(frame.decoder)
-    }
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) = ASTDecoder.decode(ctx, frame, stmt)
+    override fun toString() = "decode $stmt"
 }
 
-data class decode_expr(val expr: Expression): InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        expr.accept(frame.decoder)
-    }
+class decode_expr(val expr: Expression): InterpretedInstruction() {
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) = ASTDecoder.decode(ctx, frame, expr)
+    override fun toString() = "decode $expr"
+}
+
+/** Does something that has no operands to lose, so can be executed again if need be. */
+class perform(val label: String, val action: perform.(ExecutionContext, InterpretedExecutionFrame) -> Unit): InterpretedInstruction() {
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) = action(ctx, frame)
+    fun require(ctx: ExecutionContext, type: TypeSignature) = validateSignatures(ctx, type)
+    override fun toString() = label
 }
 
 //
 //  Scoping
 //
 
-//  Lexical
-
-object block_push: InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        frame.locals.push()
-    }
-}
-
 object block_pop: InterpretedInstruction() {
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) = frame.locals.pop()
+}
+
+object scope_pop: InterpretedInstruction() {
     override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        frame.locals.pop()
+        frame.control.pop()
     }
 }
 
-//  Break & Continue
-
-class break_push(val label: String?, val instructionSize: Int, val operandsSize: Int, val localDepth: Int): InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        frame.breaks.push(BreakScope(label, instructionSize, operandsSize, localDepth))
-    }
+class complete(val completion: Completion): InterpretedInstruction() {
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) = frame.complete(ctx, completion)
 }
 
-object break_pop: InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        frame.breaks.pop()
-    }
+object return_value: InterpretedInstruction() {
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) = frame.complete(ctx, Return(frame.pop()))
 }
 
-class continue_push(val label: String?,val continueInstruction: InterpretedInstruction, val continueValue: StackValue?, val instructionOffset: Int): InterpretedInstruction() {
+object throw_exception: InterpretedInstruction() {
     override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val instructionSize = frame.instructions.size - instructionOffset
-        val operandsSize = frame.operands.size
-        val localDepth = frame.locals.scopes.size
-
-        frame.continues.push(ContinueScope(label, instructionSize, operandsSize, localDepth, continueInstruction, continueValue))
+        val exception = frame.pop() as ReferenceValue
+        ctx.heapArea.dereference(exception)
+        frame.complete(ctx, Throw(exception))
     }
 }
-
-object continue_pop: InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        frame.continues.pop()
-    }
-}
-
-//  Exception
-
-class excp_push(val handles: List<ExceptionHandle>, val instructionsSize: Int, val operandsSize: Int, val localDepth: Int): InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        frame.exceptions.push(ExceptionScope(handles, instructionsSize, operandsSize, localDepth))
-    }
-}
-
-object excp_pop: InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        frame.exceptions.pop()
-    }
-}
-
-//  Control/Breaking
 
 //
 //  Variables
 //
 
-//  Locals
-
-class allocate(val name: String, val fieldType: TypeSignature): InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        validateSignatures(ctx, fieldType)
-
-        val desc = ctx.descriptorLibrary.getDescriptor(fieldType)
-        frame.locals.allocate(name, desc)
-    }
-}
-
-class store(val name: String, val fieldType: TypeSignature): InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        validateSignatures(ctx, fieldType)
-
-        val value = frame.pop()
-        frame.locals.assign(name, value)
-    }
-}
-
-data class load(val name: String, val fieldType: TypeSignature? = null): InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        if (fieldType != null) validateSignatures(ctx, fieldType)
-
-        val value = frame.locals.resolve(name)
-        frame.push(value)
-    }
-}
-
-//  Objects
-
-class obj_allocate(val type: ClassTypeSignature): InterpretedInstruction() {
+class allocate(val name: String, val type: TypeSignature): InterpretedInstruction() {
     override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
         validateSignatures(ctx, type)
+        frame.locals.allocate(name, ctx.descriptorLibrary.getDescriptor(type))
+    }
+}
 
-        val obj = ctx.heapArea.allocateObject(ctx, type)
+/** Takes a value from the stack for a variable that has been allocated. */
+class store(val name: String, val type: TypeSignature): InterpretedInstruction() {
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) =
+        frame.locals.assign(name, Operators.convert(ctx, frame.pop(), type))
+}
+
+/** Something that can be assigned to. What locates it is found on the stack, below any value. */
+sealed class Place {
+    /** How many operands locate the place. */
+    abstract val size: Int
+    abstract val type: TypeSignature
+
+    open fun prepare(ctx: ExecutionContext, instruction: place_instruction) = instruction.require(ctx, type)
+
+    abstract fun load(ctx: ExecutionContext, frame: InterpretedExecutionFrame, operands: List<StackValue>): StackValue
+    abstract fun store(ctx: ExecutionContext, frame: InterpretedExecutionFrame, operands: List<StackValue>, value: StackValue)
+
+    class Local(val name: String, override val type: TypeSignature): Place() {
+        override val size get() = 0
+        override fun load(ctx: ExecutionContext, frame: InterpretedExecutionFrame, operands: List<StackValue>) = frame.locals.resolve(name)
+        override fun store(ctx: ExecutionContext, frame: InterpretedExecutionFrame, operands: List<StackValue>, value: StackValue) = frame.locals.assign(name, value)
+    }
+
+    class Static(val owner: ClassTypeSignature, val name: String, override val type: TypeSignature): Place() {
+        override val size get() = 0
+
+        override fun prepare(ctx: ExecutionContext, instruction: place_instruction) {
+            instruction.require(ctx, owner, type)
+            ctx.classArea.requireInitialised(owner)
+        }
+
+        override fun load(ctx: ExecutionContext, frame: InterpretedExecutionFrame, operands: List<StackValue>) =
+            ctx.classArea.getClass(owner).getStaticField(ctx, name, type).value
+
+        override fun store(ctx: ExecutionContext, frame: InterpretedExecutionFrame, operands: List<StackValue>, value: StackValue) {
+            val field = ctx.classArea.getClass(owner).getStaticField(ctx, name, type)
+            val old = field.value
+            field.value = value
+            ctx.records.add(TraceRecord.StaticFieldPut(owner, name, type, old, value))
+        }
+    }
+
+    class Member(val owner: ClassTypeSignature, val name: String, override val type: TypeSignature): Place() {
+        override val size get() = 1
+
+        override fun load(ctx: ExecutionContext, frame: InterpretedExecutionFrame, operands: List<StackValue>) =
+            (ctx.heapArea.dereference(operands[0] as ReferenceValue) as ObjectType).load(owner, name, type, ctx)
+
+        override fun store(ctx: ExecutionContext, frame: InterpretedExecutionFrame, operands: List<StackValue>, value: StackValue) {
+            val ref = operands[0] as ReferenceValue
+            val obj = ctx.heapArea.dereference(ref) as ObjectType
+            val old = obj.load(owner, name, type, ctx)
+            obj.store(owner, name, type, value, ctx)
+            ctx.records.add(TraceRecord.ObjectFieldPut(ref, name, type, old, value))
+        }
+    }
+
+    class Element(override val type: TypeSignature): Place() {
+        override val size get() = 2
+
+        override fun load(ctx: ExecutionContext, frame: InterpretedExecutionFrame, operands: List<StackValue>) =
+            Operators.load(ctx, operands[0] as ReferenceValue, Operators.unbox(ctx, operands[1], PrimitiveTypeDescriptor.INT))
+
+        override fun store(ctx: ExecutionContext, frame: InterpretedExecutionFrame, operands: List<StackValue>, value: StackValue) =
+            Operators.store(ctx, operands[0] as ReferenceValue, Operators.unbox(ctx, operands[1], PrimitiveTypeDescriptor.INT), value)
+    }
+}
+
+abstract class place_instruction(val place: Place): InterpretedInstruction() {
+    fun require(ctx: ExecutionContext, vararg types: Signature) = validateSignatures(ctx, *types)
+
+    protected fun locate(frame: InterpretedExecutionFrame): List<StackValue> = frame.pop(place.size).reversed()
+}
+
+/** Replaces what locates a place by the value in it. */
+class get(place: Place): place_instruction(place) {
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
+        place.prepare(ctx, this)
+        frame.push(place.load(ctx, frame, locate(frame)))
+    }
+}
+
+/** Pushes the value in a place, leaving what locates it for a later assignment. */
+class get_keep(place: Place): place_instruction(place) {
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
+        place.prepare(ctx, this)
+        frame.push(place.load(ctx, frame, frame.operands.takeLast(place.size)))
+    }
+}
+
+/** Assigns the value on the stack to the place below it, and pushes the assigned value. */
+class put(place: Place): place_instruction(place) {
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
+        place.prepare(ctx, this)
+        val value = Operators.convert(ctx, frame.pop(), place.type)
+        place.store(ctx, frame, locate(frame), value)
+        frame.push(value)
+    }
+}
+
+/** Performs `place op= value` given the place, its old value, and the operand. */
+class put_compound(place: Place, val op: BinaryOperator, val lhsType: StackType, val rhsType: StackType): place_instruction(place) {
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
+        val rhs = frame.pop()
+        val lhs = frame.pop()
+        val value = Operators.convert(ctx, operate(ctx, op, lhsType, rhsType, lhs, rhs), place.type)
+        place.store(ctx, frame, locate(frame), value)
+        frame.push(value)
+    }
+}
+
+/** Performs `place++` and the like, pushing the value from before or after. */
+class increment(place: Place, val type: StackType, val op: BinaryOperator, val pushOld: Boolean): place_instruction(place) {
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
+        place.prepare(ctx, this)
+        val operands = locate(frame)
+        val old = place.load(ctx, frame, operands)
+        val value = Operators.convert(ctx, operate(ctx, op, type, StackType.INT, old, StackInt(1)), place.type)
+        place.store(ctx, frame, operands, value)
+        frame.push(if (pushOld) old else value)
+    }
+}
+
+/** A variable of an enclosing method, as seen by a class declared within it. */
+class get_captured(val variable: IVariableBinding, val context: ITypeBinding): InterpretedInstruction() {
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) =
+        frame.push(Construction.captured(ctx, frame, variable, context)
+            ?: throw IllegalStateException("Variable ${variable.name} is neither declared nor captured"))
+}
+
+//
+//  Objects
+//
+
+/** Creates an object, taking its outer instance from the stack if [scoped]. */
+class obj_allocate(val type: ITypeBinding, val context: ASTNode, val scoped: Boolean): InterpretedInstruction() {
+    private val signature = Construction.signature(type)
+
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
+        validateSignatures(ctx, signature)
+        ctx.classArea.requireInitialised(signature)
+
+        val outer = if (scoped) frame.pop() as ReferenceValue else null
+        outer?.let { ctx.heapArea.dereference(it) }
+
+        val obj = ctx.heapArea.allocateObject(ctx, signature)
+        if (obj is ConcreteObject) Construction.bindContext(ctx, frame, obj, type, context, outer)
         frame.push(obj.ref())
-
-        val decl = ctx.sourceLibrary.getDeclaration(type) as? TypeDeclaration
-        if (decl != null) {
-            tryCreateInitialiser(decl, ctx, obj)
-        }
-    }
-
-    private fun tryCreateInitialiser(
-        decl: TypeDeclaration,
-        ctx: ExecutionContext,
-        obj: ObjectType
-    ) {
-        val members = decl.bodyDeclarations()
-            .filter {
-                it is Initializer && !Modifier.isStatic(it.modifiers) || it is FieldDeclaration && !Modifier.isStatic(
-                    it.modifiers
-                )
-            }
-
-        if (members.isNotEmpty()) {
-            val instructions = Stack<InterpretedInstruction>()
-
-            for (member in members.reversed()) {
-                if (member is Initializer) {
-                    instructions.push(block_pop)
-                    instructions.push(decode_stmt(member.body))
-                    instructions.push(block_push)
-                }
-
-                if (member is FieldDeclaration) {
-                    val type = member.type.resolveBinding().signature()
-
-                    for (fragment in member.fragments()) {
-                        (fragment as VariableDeclaration)
-
-                        if (fragment.initializer != null) {
-                            instructions.push(obj_put(fragment.name.identifier, type))
-                            instructions.push(load("this"))
-                            instructions.push(decode_expr(fragment.initializer))
-                        }
-                    }
-                }
-            }
-
-            if (instructions.isNotEmpty()) {
-                val operands = Stack<StackValue>()
-                val locals = Locals()
-                val exceptionScopes = Stack<ExceptionScope>()
-                val breakScopes = Stack<BreakScope>()
-                val continueScopes = Stack<ContinueScope>()
-                val desc = QualifiedMethodSignature(
-                    type,
-                    MethodSignature(
-                        "<scinit>",
-                        MethodTypeSignature(
-                            emptyArray(),
-                            PrimitiveTypeSignature.VOID
-                        )
-                    )
-                )
-
-                val tdesc = ctx.descriptorLibrary.getDescriptor(this.type)
-                locals.allocate("this", tdesc)
-                locals.assign("this", obj.ref())
-
-                val frame =
-                    InterpretedExecutionFrame(instructions, operands, locals, exceptionScopes, breakScopes, continueScopes, desc)
-                ctx.frames.push(frame)
-            }
-        }
     }
 }
 
-class obj_get(val name: String, val fieldType: TypeSignature): InterpretedInstruction() {
+/** Finds the instance of an enclosing class that is a [target], starting from a [context] class. */
+class load_enclosing(val context: ITypeBinding, val target: ITypeBinding): InterpretedInstruction() {
     override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        validateSignatures(ctx, fieldType)
-
-        val ref = frame.pop() as ReferenceValue
-        val self = ctx.heapArea.dereference(ref) as ObjectType
-        val value = self.load(name, fieldType, ctx)
-        frame.push(value)
+        frame.push(Construction.enclosing(ctx, frame, context, target)
+            ?: throw IllegalStateException("No enclosing instance of ${target.qualifiedName}"))
     }
 }
 
-class obj_put(val name: String, val fieldType: TypeSignature): InterpretedInstruction() {
+/** Creates an array from as many sizes on the stack as [dimensions]. */
+class arr_allocate(val type: ArrayTypeSignature, val dimensions: Int): InterpretedInstruction() {
     override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        validateSignatures(ctx, fieldType)
-
-        val ref = frame.pop() as ReferenceValue
-        val self = ctx.heapArea.dereference(ref) as ObjectType
-
-        val oldValue = self.load(name, fieldType, ctx)
-        val value = frame.pop()
-        self.store(name, fieldType, value, ctx)
-
-        ctx.records.add(TraceRecord.ObjectFieldPut(ref, name, fieldType, oldValue, value))
+        validateSignatures(ctx, type)
+        val sizes = frame.pop(dimensions).reversed().map { Operators.unbox(ctx, it, PrimitiveTypeDescriptor.INT) }
+        frame.push(Operators.newArray(ctx, type, sizes))
     }
 }
 
-//  Statics
-
-class stat_get(val staticType: ClassTypeSignature, val name: String, val fieldType: TypeSignature): InterpretedInstruction() {
+/** Creates an array from the [size] elements on the stack. */
+class arr_initialise(val type: ArrayTypeSignature, val size: Int): InterpretedInstruction() {
     override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        validateSignatures(ctx, staticType, fieldType)
-
-        val cls = ctx.classArea.getClass(staticType)
-        val field = cls.getStaticField(ctx, name, fieldType)
-        frame.push(field.value)
-    }
-}
-
-class stat_put(val staticType: ClassTypeSignature, val name: String, val fieldType: TypeSignature): InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        validateSignatures(ctx, staticType, fieldType)
-
-        val value = frame.pop()
-
-        val cls = ctx.classArea.getClass(staticType)
-        val field = cls.getStaticField(ctx, name, fieldType)
-        val oldValue = field.value
-        field.value = value
-
-        ctx.records.add(TraceRecord.StaticFieldPut(staticType, name, fieldType, oldValue, value))
-    }
-}
-
-//  Arrays
-
-class arr_allocate(val componentType: TypeSignature): InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        validateSignatures(ctx, componentType)
-
-        val arr = ctx.heapArea.allocateSymbolicArray(ctx, componentType.boxToArray(1))
-        frame.push(arr.ref())
-    }
-}
-
-object arr_store: InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val value = frame.pop()
-        val index = frame.pop()
-        val ref = frame.pop() as ReferenceValue
-
-        val arr = ctx.heapArea.dereference(ref) as SymbolicArray
-
-        val oldValue = arr.get(index, arr.componentType, ctx)
-        arr.put(index, value, arr.componentType, ctx)
-        ctx.records.add(TraceRecord.ArrayMemberPut(ref, index, oldValue, value))
-    }
-}
-
-object arr_store_rev: InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val ref = frame.pop() as ReferenceValue
-        val index = frame.pop()
-        val value = frame.pop()
-
-        try {
-            val arr = ctx.heapArea.dereference(ref) as SymbolicArray
-
-            val oldValue = arr.get(index, arr.componentType, ctx)
-            arr.put(index, value, arr.componentType, ctx)
-            ctx.records.add(TraceRecord.ArrayMemberPut(ref, index, oldValue, value))
-        } catch (e: Exception) {
-            throw e
-        }
-    }
-}
-
-object arr_load: InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val index = frame.pop()
-        val ref = frame.pop() as ReferenceValue
-        val arr = ctx.heapArea.dereference(ref) as SymbolicArray
-
-        val value = arr.get(index, arr.componentType, ctx)
-        frame.push(value)
+        validateSignatures(ctx, type)
+        val values = frame.pop(size).reversed()
+        val ref = Operators.newArray(ctx, type, listOf(StackInt(size)))
+        values.forEachIndexed { i, value -> Operators.store(ctx, ref, StackInt(i), value) }
+        frame.push(ref)
     }
 }
 
 object arr_length: InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val ref = frame.pop() as ReferenceValue
-        val arr = ctx.heapArea.dereference(ref) as SymbolicArray
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) =
+        frame.push(Operators.arrayOf(ctx, frame.pop() as ReferenceValue).length())
+}
 
-        frame.push(arr.length())
-    }
+object arr_clone: InterpretedInstruction() {
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) =
+        frame.push(Intrinsics.cloneArray(ctx, Operators.arrayOf(ctx, frame.pop() as ReferenceValue)))
 }
 
 //
 //  Invoke
 //
 
-data class invoke_static(val sig: QualifiedMethodSignature): InterpretedInstruction() {
+abstract class invoke(val sig: QualifiedMethodSignature): InterpretedInstruction() {
+    private val argumentTypes = sig.methodSignature.typeSignature.argumentTypes
+
+    protected fun arguments(ctx: ExecutionContext, frame: InterpretedExecutionFrame): Array<StackValue> {
+        val values = frame.pop(argumentTypes.size).reversedArray()
+        return Array(values.size) { Operators.convert(ctx, values[it], argumentTypes[it]) }
+    }
+
+    protected fun receiver(ctx: ExecutionContext, frame: InterpretedExecutionFrame): ReferenceValue {
+        val value = frame.pop()
+        return value as? ReferenceValue ?: ctx.heapArea.getOrBox(value).ref()
+    }
+
+    override fun toString() = "${javaClass.simpleName} $sig"
+}
+
+class invoke_static(sig: QualifiedMethodSignature): invoke(sig) {
     override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
         validateSignatures(ctx, sig)
+        ctx.classArea.requireInitialised(sig.declaringClassSignature)
 
-        // Get parameters + self from current frame
-        val paramCount = sig.methodSignature.typeSignature.argumentTypes.size
-        val parameters = frame.pop(paramCount).reversedArray()
-
-        // Get declaring class
-        val deccls = ctx.classArea.getClass(sig.declaringClassSignature)
-
-        // Get the special method
-        val method = deccls.resolveStaticMethod(sig.methodSignature)
-        method.invoke(ctx, null, parameters)
+        val method = ctx.classArea.getClass(sig.declaringClassSignature).resolveStaticMethod(sig.methodSignature)
+        method.invoke(ctx, null, arguments(ctx, frame))
     }
 }
 
-abstract class invoke_instance: InterpretedInstruction() {
-    protected fun getRef(ctx: ExecutionContext): ReferenceValue {
-        val value = ctx.currentFrame.pop()
-
-        if (value is ReferenceValue)
-            return value
-
-        val box = ctx.heapArea.getOrBox(value)
-        return box.ref()
-    }
-}
-
-data class invoke_special(val sig: QualifiedMethodSignature): invoke_instance() {
+/** Calls the method that a class has, whatever the class of the object. */
+class invoke_special(sig: QualifiedMethodSignature): invoke(sig) {
     override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
         validateSignatures(ctx, sig)
 
-        // Get parameters + self from current frame
-        val paramCount = sig.methodSignature.typeSignature.argumentTypes.size
-        val parameters = frame.pop(paramCount).reversedArray()
-        val self = getRef(ctx)
-
-        // Get declaring class
-        val deccls = ctx.classArea.getClass(sig.declaringClassSignature)
-
-        // Get the special method
-        val method = deccls.resolveSpecialMethod(sig)
+        val method = ctx.classArea.getClass(sig.declaringClassSignature).resolveSpecialMethod(sig.methodSignature)
+        val parameters = arguments(ctx, frame)
+        val self = receiver(ctx, frame)
+        ctx.heapArea.dereference(self)
         method.invoke(ctx, self, parameters)
     }
 }
 
-data class invoke_virtual(val qsig: QualifiedMethodSignature): invoke_instance() {
+/** Calls the method that the object has. */
+class invoke_virtual(sig: QualifiedMethodSignature): invoke(sig) {
     override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        validateSignatures(ctx, qsig)
+        validateSignatures(ctx, sig)
 
-        val sig = qsig.methodSignature
+        val parameters = arguments(ctx, frame)
+        val self = receiver(ctx, frame)
+        validateReceiver(ctx, frame, self, parameters)
 
-        // Get parameters + self from current frame
-        val paramCount = sig.typeSignature.argumentTypes.size
-        val parameters = frame.pop(paramCount).reversedArray()
-        val selfref = getRef(ctx)
-        validateReceiver(ctx, frame, selfref, parameters)
-
-        // Get self + invoke lookup cls
-        val self = ctx.heapArea.dereference(selfref) as ObjectType
-        val deccls = ctx.classArea.getClass(self.lookupType)
-
-        // Get the special method
-        val method = deccls.resolveVirtualMethod(sig)
-        method.invoke(ctx, selfref, parameters)
-    }
-}
-
-data class invoke_virtual_super(val qsig: QualifiedMethodSignature): invoke_instance() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        validateSignatures(ctx, qsig)
-
-        val sig = qsig.methodSignature
-
-        // Get parameters + self from current frame
-        val paramCount = sig.typeSignature.argumentTypes.size
-        val parameters = frame.pop(paramCount).reversedArray()
-        val selfref = getRef(ctx)
-        validateReceiver(ctx, frame, selfref, parameters)
-
-        // Get self + invoke lookup cls
-        val self = ctx.heapArea.dereference(selfref) as ObjectType
-
-        val selfdesc = ctx.descriptorLibrary.getDescriptor(self.lookupType)
-        val superclass = ctx.classArea.getClass(selfdesc.superclass!!)
-
-        // Get the special method
-        val method = superclass.resolveVirtualMethod(sig)
-        method.invoke(ctx, selfref, parameters)
-    }
-}
-
-//
-//  Linkage
-//
-
-object return_void: InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        throw ReturnException(null, frame.method)
-    }
-}
-
-object return_value: InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        throw ReturnException(frame.pop(), frame.method)
-    }
-}
-
-class break_statement(val label: String?): InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        while (frame.breaks.isNotEmpty()) {
-            val scope = frame.breaks.pop()
-
-            if (scope.label == label) {
-
-                while (frame.instructions.size > scope.instructionsSize) frame.instructions.pop()
-                while (frame.operands.size > scope.operandsSize) frame.operands.pop()
-                while (frame.locals.scopes.size > scope.localDepth) frame.locals.scopes.pop()
-
-                return
-            }
-        }
-
-        throw IllegalStateException("No break found")
-    }
-}
-
-class continue_statement(val label: String?): InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        while (frame.continues.isNotEmpty()) {
-            val scope = frame.continues.peek()
-
-            if (scope.label == label) {
-
-                while (frame.instructions.size > scope.instructionsSize) frame.instructions.pop()
-                while (frame.operands.size > scope.operandsSize) frame.operands.pop()
-                while (frame.locals.scopes.size > scope.localDepth) frame.locals.scopes.pop()
-
-                val contInstruction = scope.contInstruction
-                frame.instructions.push(contInstruction)
-                val contValue = scope.contValue
-                if (contValue != null) frame.operands.push(contValue)
-
-                return
-            }
-
-            frame.continues.pop()
-        }
-
-        throw IllegalStateException("No continue found")
-    }
-}
-
-object throw_exception: InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val value = frame.pop() as StackReference
-        throw ThrowException(value)
+        // An object of unknown type, such as one known by an interface, may not be of a class that has the method
+        val type = ctx.classArea.getClass(ctx.heapArea.peek(self).lookupType)
+        val method = type.tryResolveVirtualMethod(sig.methodSignature)
+            ?: ctx.classArea.getClass(sig.declaringClassSignature).resolveVirtualMethod(sig.methodSignature)
+        method.invoke(ctx, self, parameters)
     }
 }
 
@@ -497,9 +342,8 @@ object throw_exception: InterpretedInstruction() {
 //
 
 class push(val value: StackValue): InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        frame.push(value)
-    }
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) = frame.push(value)
+    override fun toString() = "push $value"
 }
 
 object pop: InterpretedInstruction() {
@@ -509,622 +353,310 @@ object pop: InterpretedInstruction() {
 }
 
 object dup: InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val first = frame.pop()
-        frame.push(first)
-        frame.push(first)
-    }
-}
-
-object swap: InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val first = frame.pop()
-        val second = frame.pop()
-
-        frame.push(first)
-        frame.push(second)
-    }
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) = frame.push(frame.peek())
 }
 
 //
-//  Primary Operators
+//  Operators
 //
 
-//  Basic
+private val SHIFTS = setOf(BinaryOperator.LSHIFT, BinaryOperator.RSHIFT, BinaryOperator.RSHIFT_UNSIGNED)
 
-object add: InterpretedInstruction() {
+private fun descriptor(type: StackType) = PrimitiveTypeDescriptor.entries.first { it.stackType == type }
+
+/** Applies an operator to values of the types given, after unboxing and promoting them. */
+internal fun operate(ctx: ExecutionContext, op: BinaryOperator, lhsType: StackType, rhsType: StackType, lhs: StackValue, rhs: StackValue): StackValue {
+    val type = if (op in SHIFTS) Operators.promote(lhsType) else Operators.promote(lhsType, rhsType)
+    val shiftType = if (op in SHIFTS) Operators.promote(rhsType) else type
+
+    val l = Operators.convert(ctx, Operators.unbox(ctx, lhs, descriptor(lhsType)), type)
+    val r = Operators.convert(ctx, Operators.unbox(ctx, rhs, descriptor(rhsType)), shiftType)
+    return Operators.binary(ctx, op, type, l, r)
+}
+
+class binary(val op: BinaryOperator, val lhsType: StackType, val rhsType: StackType): InterpretedInstruction() {
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
+        val rhs = frame.pop()
+        val lhs = frame.pop()
+        frame.push(operate(ctx, op, lhsType, rhsType, lhs, rhs))
+    }
+
+    override fun toString() = "binary $op"
+}
+
+class same(val negated: Boolean): InterpretedInstruction() {
     override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
         val rhs = frame.pop()
         val lhs = frame.pop()
 
-        val result = if (lhs is StackReference && rhs is StackReference) ObjectOperatorUtils.add(lhs, rhs, ctx)
-        else if (lhs is StackReference && rhs !is StackReference) ObjectOperatorUtils.add(lhs, rhs, ctx)
-        else if (lhs !is StackReference && rhs is StackReference) ObjectOperatorUtils.add(lhs, rhs, ctx)
-        else PrimaryOperationUtils.add(lhs, rhs, ctx)
-
-        frame.push(result)
+        val lref = lhs as? ReferenceValue ?: ctx.heapArea.getOrBox(lhs).ref()
+        val rref = rhs as? ReferenceValue ?: ctx.heapArea.getOrBox(rhs).ref()
+        val result = Operators.same(ctx, lref, rref)
+        frame.push(if (negated) Operators.not(ctx, result) else result)
     }
 }
-
-object sub: InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val rhs = frame.pop()
-        val lhs = frame.pop()
-
-        val result = if (lhs is ReferenceValue && rhs is ReferenceValue) {
-            ObjectOperatorUtils.sub(lhs, rhs, ctx)
-        } else if (lhs is ReferenceValue && rhs !is ReferenceValue) {
-            ObjectOperatorUtils.sub(lhs, rhs, ctx)
-        } else if (lhs !is ReferenceValue && rhs is ReferenceValue) {
-            ObjectOperatorUtils.sub(lhs, rhs, ctx)
-        } else {
-            PrimaryOperationUtils.sub(lhs, rhs, ctx)
-        }
-
-        frame.push(result)
-    }
-}
-
-object mul: InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val rhs = frame.pop()
-        val lhs = frame.pop()
-
-        val result = if (lhs is ReferenceValue && rhs is ReferenceValue) {
-            TODO()
-        } else if (lhs is ReferenceValue && rhs !is ReferenceValue) {
-            TODO()
-        } else if (lhs !is ReferenceValue && rhs is ReferenceValue) {
-            TODO()
-        } else {
-            PrimaryOperationUtils.mul(lhs, rhs, ctx)
-        }
-
-        frame.push(result)
-    }
-}
-
-object div: InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val rhs = frame.pop()
-        val lhs = frame.pop()
-
-        val result = if (lhs is ReferenceValue && rhs is ReferenceValue) {
-            ObjectOperatorUtils.div(lhs, rhs, ctx)
-        } else if (lhs is ReferenceValue && rhs !is ReferenceValue) {
-            ObjectOperatorUtils.div(lhs, rhs, ctx)
-        } else if (lhs !is ReferenceValue && rhs is ReferenceValue) {
-            ObjectOperatorUtils.div(lhs, rhs, ctx)
-        } else {
-            PrimaryOperationUtils.div(lhs, rhs, ctx)
-        }
-
-        frame.push(result)
-    }
-}
-
-object mod: InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val rhs = frame.pop()
-        val lhs = frame.pop()
-
-        val result = if (lhs is ReferenceValue && rhs is ReferenceValue) {
-            TODO()
-        } else if (lhs is ReferenceValue && rhs !is ReferenceValue) {
-            TODO()
-        } else if (lhs !is ReferenceValue && rhs is ReferenceValue) {
-            TODO()
-        } else {
-            PrimaryOperationUtils.mod(lhs, rhs, ctx)
-        }
-
-        frame.push(result)
-    }
-}
-
-//  Shift
-
-object shl: InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val rhs = frame.pop()
-        val lhs = frame.pop()
-
-        if (lhs is ReferenceValue && rhs is ReferenceValue) {
-            TODO()
-        } else if (lhs is ReferenceValue && rhs !is ReferenceValue) {
-            TODO()
-        } else if (lhs !is ReferenceValue && rhs is ReferenceValue) {
-            TODO()
-        } else {
-            TODO()
-        }
-    }
-}
-
-object shr: InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val rhs = frame.pop()
-        val lhs = frame.pop()
-
-        if (lhs is ReferenceValue && rhs is ReferenceValue) {
-            TODO()
-        } else if (lhs is ReferenceValue && rhs !is ReferenceValue) {
-            TODO()
-        } else if (lhs !is ReferenceValue && rhs is ReferenceValue) {
-            TODO()
-        } else {
-            TODO()
-        }
-    }
-}
-
-object ushr: InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val rhs = frame.pop()
-        val lhs = frame.pop()
-
-        if (lhs is ReferenceValue && rhs is ReferenceValue) {
-            TODO()
-        } else if (lhs is ReferenceValue && rhs !is ReferenceValue) {
-            TODO()
-        } else if (lhs !is ReferenceValue && rhs is ReferenceValue) {
-            TODO()
-        } else {
-            TODO()
-        }
-    }
-}
-
-//  Logical
 
 object not: InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val value = frame.pop()
-        val result = PrimaryOperationUtils.not(value, ctx)
-        frame.push(result)
-    }
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) = frame.push(Operators.not(ctx, frame.pop()))
 }
 
-object or: InterpretedInstruction() {
+/** Decides whether the second operand of `&&` or `||` is evaluated, given the first. */
+class short_circuit(val op: BinaryOperator, val rhs: List<InterpretedInstruction>, val isPure: Boolean): InterpretedInstruction() {
     override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val rhs = frame.pop()
         val lhs = frame.pop()
+        val deciding = op == BinaryOperator.OR
+        val evaluate = rhs + short_circuit_result(op, lhs)
 
-        val result = if (lhs is ReferenceValue && rhs is ReferenceValue) {
-            ObjectOperatorUtils.or(lhs, rhs, ctx)
-        } else if (lhs is ReferenceValue && rhs !is ReferenceValue) {
-            ObjectOperatorUtils.or(lhs, rhs, ctx)
-        } else if (lhs !is ReferenceValue && rhs is ReferenceValue) {
-            ObjectOperatorUtils.or(lhs, rhs, ctx)
-        } else {
-            PrimaryOperationUtils.or(lhs, rhs, ctx)
-        }
+        when {
+            lhs is StackBoolean -> if (lhs.value == deciding) frame.push(lhs) else frame.run(evaluate)
 
-        frame.push(result)
-    }
-}
+            // Evaluating both cannot be observed, so there is no need for a path of its own
+            isPure -> frame.run(evaluate)
 
-object and: InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val rhs = frame.pop()
-        val lhs = frame.pop()
-
-        val result = if (lhs is ReferenceValue && rhs is ReferenceValue) {
-            TODO()
-        } else if (lhs is ReferenceValue && rhs !is ReferenceValue) {
-            TODO()
-        } else if (lhs !is ReferenceValue && rhs is ReferenceValue) {
-            TODO()
-        } else {
-            PrimaryOperationUtils.and(lhs, rhs, ctx)
-        }
-
-        frame.push(result)
-    }
-}
-
-object xor: InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val rhs = frame.pop()
-        val lhs = frame.pop()
-
-        val result = if (lhs is ReferenceValue && rhs is ReferenceValue) {
-            TODO()
-        } else if (lhs is ReferenceValue && rhs !is ReferenceValue) {
-            TODO()
-        } else if (lhs !is ReferenceValue && rhs is ReferenceValue) {
-            TODO()
-        } else {
-            PrimaryOperationUtils.xor(lhs, rhs, ctx)
-        }
-
-        frame.push(result)
-    }
-}
-
-object equals: InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val rhs = frame.pop()
-        val lhs = frame.pop()
-
-        val value = if (lhs is ReferenceValue && rhs is ReferenceValue) {
-            val result = lhs.id == rhs.id
-            StackBoolean(result)
-        } else if (lhs is ReferenceValue && rhs !is ReferenceValue) {
-            ObjectOperatorUtils.equals(lhs, rhs, ctx)
-        } else if (lhs !is ReferenceValue && rhs is ReferenceValue) {
-            ObjectOperatorUtils.equals(lhs, rhs, ctx)
-        } else {
-            if (lhs is ConcreteValue<*> && rhs is ConcreteValue<*>) {
-                StackBoolean(lhs.number() == rhs.number())
-            } else {
-                BinaryOperationValue(lhs, rhs, StackType.BOOLEAN, BinaryOperator.EQUALS)
+            else -> {
+                val stop = { c: ExecutionContext -> c.currentFrame.push(StackBoolean(deciding)) }
+                val go = { c: ExecutionContext ->
+                    (c.currentFrame as InterpretedExecutionFrame).run(rhs + short_circuit_result(op, StackBoolean(!deciding)))
+                }
+                if (deciding) ctx.branch(lhs, stop, go) else ctx.branch(lhs, go, stop)
             }
         }
-
-        frame.push(value)
-        ctx.records.add(TraceRecord.StackTransformation(lhs, rhs, value, BinaryOperator.EQUALS))
     }
 }
 
-object notequals: InterpretedInstruction() {
+class short_circuit_result(val op: BinaryOperator, val lhs: StackValue): InterpretedInstruction() {
     override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        equals.execute(ctx, frame)
-        not.execute(ctx, frame)
+        val rhs = frame.pop()
+
+        // With the first operand not deciding, the result is the second
+        if (lhs is StackBoolean) {
+            ctx.records.add(TraceRecord.StackTransformation(lhs, rhs, rhs, op))
+            frame.push(rhs)
+        } else {
+            frame.push(Operators.binary(ctx, op, StackType.BOOLEAN, lhs, rhs))
+        }
     }
 }
 
-object less: InterpretedInstruction() {
+/** Calls the `toString` of an object that is about to be concatenated, if the program defines one. */
+object stringify: InterpretedInstruction() {
+    private val TO_STRING = SignatureParser("toString()Ljava/lang/String;").parseMethodSignature()
+
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
+        val ref = frame.peek() as? ReferenceValue ?: return
+        if (ctx.heapArea.isNull(ref) || ctx.heapArea.mayBeNull(ref)) return
+
+        val obj = ctx.heapArea.peek(ref)
+        if (obj is SymbolicArray || obj is BoxedStringObject) return
+        validateSignatures(ctx, obj.lookupType)
+
+        val method = ctx.classArea.getClass(obj.lookupType).tryResolveVirtualMethod(TO_STRING) ?: return
+        val enumName = Intrinsics.enumName(ctx, ref)
+        if (method.isProvided) {
+            frame.pop()
+            method.invoke(ctx, ref, emptyArray())
+        } else if (enumName != null) {
+            frame.pop()
+            frame.push(enumName)
+        }
+    }
+}
+
+object concat: InterpretedInstruction() {
     override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
         val rhs = frame.pop()
         val lhs = frame.pop()
-
-        val result = if (lhs is ReferenceValue && rhs is ReferenceValue) {
-            ObjectOperatorUtils.less(lhs, rhs, ctx)
-        } else if (lhs is ReferenceValue && rhs !is ReferenceValue) {
-            ObjectOperatorUtils.less(lhs, rhs, ctx)
-        } else if (lhs !is ReferenceValue && rhs is ReferenceValue) {
-            ObjectOperatorUtils.less(lhs, rhs, ctx)
-        } else {
-            PrimaryOperationUtils.less(lhs, rhs, ctx)
-        }
-
-        frame.push(result)
+        val value = Operators.concat(ctx, Operators.stringValue(ctx, lhs), Operators.stringValue(ctx, rhs))
+        frame.push(ctx.heapArea.allocateSymbolicString(ctx, value).ref())
     }
 }
 
-object greater: InterpretedInstruction() {
+/** Compound assignment to a string, given the place, its old value, and the text to add. */
+class put_concat(place: Place): place_instruction(place) {
     override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val rhs = frame.pop()
-        val lhs = frame.pop()
-
-        val result = if (lhs is ReferenceValue && rhs is ReferenceValue) {
-            ObjectOperatorUtils.greater(lhs, rhs, ctx)
-        } else if (lhs is ReferenceValue && rhs !is ReferenceValue) {
-            ObjectOperatorUtils.greater(lhs, rhs, ctx)
-        } else if (lhs !is ReferenceValue && rhs is ReferenceValue) {
-            ObjectOperatorUtils.greater(lhs, rhs, ctx)
-        } else {
-            PrimaryOperationUtils.greater(lhs, rhs, ctx)
-        }
-
-        frame.push(result)
-    }
-}
-
-object lessequals: InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val rhs = frame.pop()
-        val lhs = frame.pop()
-
-        val result = if (lhs is ReferenceValue && rhs is ReferenceValue) {
-            TODO()
-        } else if (lhs is ReferenceValue && rhs !is ReferenceValue) {
-            TODO()
-        } else if (lhs !is ReferenceValue && rhs is ReferenceValue) {
-            TODO()
-        } else {
-            PrimaryOperationUtils.lessequals(lhs, rhs, ctx)
-        }
-
-        frame.push(result)
-    }
-}
-
-object greaterequals: InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val rhs = frame.pop()
-        val lhs = frame.pop()
-
-        val result =  if (lhs is ReferenceValue && rhs is ReferenceValue) {
-            ObjectOperatorUtils.greaterequals(lhs, rhs, ctx)
-        } else if (lhs is ReferenceValue && rhs !is ReferenceValue) {
-            ObjectOperatorUtils.greaterequals(lhs, rhs, ctx)
-        } else if (lhs !is ReferenceValue && rhs is ReferenceValue) {
-            ObjectOperatorUtils.greaterequals(lhs, rhs, ctx)
-        } else {
-            PrimaryOperationUtils.greaterequals(lhs, rhs, ctx)
-        }
-
-        frame.push(result)
-    }
-}
-
-//
-//  Constants
-//
-
-class ldc_boolean(val value: Boolean): InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        frame.push(StackBoolean(value))
-    }
-}
-
-class ldc_char(val value: Char): InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        frame.push(StackChar(value))
-    }
-}
-
-object ldc_null: InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        frame.push(StackNil)
-    }
-}
-
-class ldc_number(val value: String, val type: PrimitiveTypeSignature): InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-
-        val value = when {
-            type.code == 'B' -> StackByte((value.toByte()))
-            type.code == 'S' -> StackShort((value.toShort()))
-            type.code == 'I' -> StackInt((value.toInt()))
-            type.code == 'J' -> StackLong((value.replace("L", "").toLong()))
-            type.code == 'F' -> StackFloat((value.toFloat()))
-            type.code == 'D' -> StackDouble((value.toDouble()))
-
-            else -> throw IllegalArgumentException("Unknown primitive type ${type}")
-        }
-        
+        concat.execute(ctx, frame)
+        val value = frame.pop()
+        place.store(ctx, frame, locate(frame), value)
         frame.push(value)
     }
 }
 
-class ldc_string(val value: String): InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val string = ctx.heapArea.getOrAllocateString(value)
-        frame.push(string.ref())
-    }
+class constant(val value: Any, val type: TypeSignature): InterpretedInstruction() {
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) = frame.push(Construction.constant(ctx, value, type))
+    override fun toString() = "constant $value"
 }
 
 class ldc_type(val type: TypeSignature): InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        validateSignatures(ctx, type)
-
-        val obj = ctx.heapArea.getOrAllocateClassObject(type)
-        frame.push(obj.ref())
-    }
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) =
+        frame.push(ctx.heapArea.getOrAllocateClassObject(type).ref())
 }
 
-//
-//  Introspection
-//
+class convert(val type: TypeSignature): InterpretedInstruction() {
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) = frame.push(Operators.convert(ctx, frame.pop(), type))
+    override fun toString() = "convert $type"
+}
 
+/** A cast, be it written in the program or implied by its use of generics. */
 class cast(val type: TypeSignature): InterpretedInstruction() {
     override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
         validateSignatures(ctx, type)
-
-        val value = frame.peek()
-        if (type is ReferenceTypeSignature) {
-
-            if (value is StackNil)
-                return
-
-            if (value is StackReference) {
-                val obj = ctx.heapArea.dereference(value)
-
-                if (!ctx.descriptorLibrary.isAssignable(obj.type, type)) {
-                    ctx.heapArea.promote(ctx, value, type)
-                }
-
-            } else {
-                TODO()
-            }
-
-        } else if (type is PrimitiveTypeSignature) {
-            val desc = ctx.descriptorLibrary.getDescriptor(type)
-
-            if (value is StackReference) {
-                val obj = ctx.heapArea.dereference(value)
-
-                if (obj is BoxedStackValueObject) {
-                    val value = obj.value
-
-                    if (value.type == desc.stackType) {
-                        frame.pop()
-                        frame.push(value)
-                    } else {
-                        frame.pop()
-
-                        if (value is ConcreteValue<*>) {
-                            TODO()
-                        } else {
-                            val newVal = CastValue(value, desc.stackType)
-                            ctx.records.add(TraceRecord.StackCast(value, newVal))
-                            frame.push(newVal)
-                        }
-                    }
-
-                } else {
-                    ctx.heapArea.promote(ctx, value, desc.boxedType)
-                }
-
-            } else {
-                val result = CastValue(value, desc.stackType)
-                ctx.records.add(TraceRecord.StackCast(value, result))
-            }
-
-        } else {
-            throw IllegalArgumentException("Unknown type signature ${type}")
-        }
+        val value = Operators.convert(ctx, frame.pop(), type)
+        if (value is ReferenceValue) Operators.cast(ctx, value, type)
+        frame.push(value)
     }
 }
 
-class instanceof(val type: ClassTypeSignature): InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        validateSignatures(ctx, type)
-
-        val value = frame.pop() as StackReference
-        val obj = ctx.heapArea.dereference(value)
-
-        val result = ctx.descriptorLibrary.isAssignable(obj.type, type)
-        frame.push(StackBoolean(result))
-    }
+class instanceof(val type: TypeSignature): InterpretedInstruction() {
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) =
+        frame.push(Operators.instanceOf(ctx, frame.pop() as ReferenceValue, type))
 }
 
 //
 //  Loops
 //
 
-class foreach_loop(val variable: String, val type: TypeSignature, val body: Statement): InterpretedInstruction() {
-
-    private var initialised = false
-    private val instructions = Stack<InterpretedInstruction>()
-    private var popCount = 0
+/**
+ * Decides, by a condition on the stack, whether to go around a loop again. When the limit has been
+ * reached execution goes on after the loop, but the path is marked as it might not have.
+ */
+class loop_test(val loop: Loop, val count: Int): InterpretedInstruction() {
+    class Loop(val labels: Set<String>, val body: List<InterpretedInstruction>, val update: List<InterpretedInstruction>, val test: List<InterpretedInstruction>)
 
     override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        if (!initialised) {
-            setup(ctx, frame)
-        }
-
-        if (instructions.isNotEmpty()) {
-
-            frame.instructions.push(this)
-
-            val next = Stack<InterpretedInstruction>()
-            for (i in 0 until popCount)
-                next.push(instructions.pop())
-
-            for (i in 0 until popCount)
-                frame.instructions.push(next.pop())
-        }
+        ctx.branch(frame.pop(), { iterate(it, it.currentFrame as InterpretedExecutionFrame, loop, count) }, { })
     }
 
-    private fun setup(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        initialised = true
-
-        val ref = frame.pop() as ReferenceValue
-        val collection = ctx.heapArea.dereference(ref)
-
-        if (collection is SymbolicArray) {
-
-            if (collection.storage.isEmpty()) {
-                val componentType = (collection.type as ArrayTypeSignature).componentType
-                val index = ctx.heapArea.allocateSymbolic(ctx, PrimitiveTypeSignature.INT)
-                val item = ctx.heapArea.allocateSymbolic(ctx, componentType)
-
-                val oldItem = collection.get(index, componentType, ctx)
-                collection.put(index, item, componentType, ctx)
-                ctx.records.add(TraceRecord.ArrayMemberPut(ref, index, oldItem, item))
+    companion object {
+        fun iterate(ctx: ExecutionContext, frame: InterpretedExecutionFrame, loop: Loop, count: Int) {
+            if (count >= ctx.config.maxLoopExecutions) {
+                ctx.records.add(TraceRecord.Truncated("Loop limit"))
+                return
             }
 
-            for (value in collection.storage.values.reversed()) {
-                instructions.push(block_pop)
-                instructions.push(decode_stmt(body))
-                instructions.push(store(variable, type))
-                instructions.push(push(value))
-                instructions.push(allocate(variable, type))
-                instructions.push(block_push)
-            }
-
-            popCount = 6
-
-        } else if (collection is ObjectType) { /* Make an assumption that the object is a List */
-            val potentialValues = ctx.records.filterIsInstance<TraceRecord.InstanceLibraryMethodCall>()
-                .filter { it.scope == ref }
-                .filter { it.method.methodSignature.name.startsWith("add") }
-                .mapNotNull { it.params.lastOrNull() }
-                .toMutableList()
-
-            if (potentialValues.isEmpty()) {
-                val value = ctx.heapArea.allocateSymbolic(ctx, type)
-                potentialValues.add(value)
-
-                ctx.records.add(
-                    TraceRecord.InstanceLibraryMethodCall(
-                        QualifiedMethodSignature(ClassTypeSignature.OBJECT,
-                            MethodSignature("add", MethodTypeSignature(arrayOf(ClassTypeSignature.OBJECT), PrimitiveTypeSignature.VOID))
-                        ),
-                        collection.ref(),
-                        arrayOf(value),
-                        null
-                    )
-                )
-            }
-
-            for (value in potentialValues) {
-                instructions.push(block_pop)
-                instructions.push(decode_stmt(body))
-                instructions.push(store(variable, type))
-                instructions.push(push(value))
-                instructions.push(allocate(variable, type))
-                instructions.push(block_push)
-            }
-
-            popCount = 6
-
-        } else {
-            TODO()
+            frame.run(loop.update + loop.test + loop_test(loop, count + 1))
+            frame.control.push(ContinueScope(frame, loop.labels))
+            frame.run(loop.body + scope_pop)
         }
     }
 }
 
-class for_loop(val condition: Expression, val body: Statement, val updaters: MutableList<Expression>): InterpretedInstruction() {
-
-    var counter = 0
-
+/** Iterates over what an expression on the stack evaluated to. */
+class foreach_start(val node: EnhancedForStatement, val labels: Set<String>): InterpretedInstruction() {
     override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val result = frame.pop()
+        val ref = frame.peek() as ReferenceValue
+        val obj = ctx.heapArea.dereference(ref)
 
-        if (counter < ctx.config.maxLoopExecutions) {
-            if (result is StackBoolean) {
-                if (result.value) {
-                    frame.instructions.push(this)
-                    frame.instructions.push(decode_expr(condition))
-                    updaters.reversed().forEach {
-                        if (it.resolveTypeBinding().name != "void") frame.instructions.push(pop)
-                        frame.instructions.push(decode_expr(it))
-                    }
-                    frame.instructions.push(decode_stmt(body))
-                }
-            } else {
-                frame.instructions.push(decode_stmt(body))
-            }
+        if (obj is SymbolicArray) {
+            frame.pop()
+            frame.run(foreach_array(node, labels, ref, 0))
+            return
         }
 
-        counter++
+        validateSignatures(ctx, obj.lookupType)
+        val iterator = ctx.classArea.getClass(obj.lookupType).tryResolveVirtualMethod(ITERATOR.methodSignature)
+        if (iterator?.isProvided == true) {
+            frame.run(invoke_virtual(ITERATOR), foreach_iterator(node, labels))
+            return
+        }
+
+        // A collection holds what the program is seen to add to it
+        frame.pop()
+        val added = ctx.records.filterIsInstance<TraceRecord.InstanceLibraryMethodCall>()
+            .filter { it.scope == ref && it.method.methodSignature.name in ADDERS }
+            .mapNotNull { it.params.lastOrNull() }
+
+        frame.run(if (added.isEmpty()) foreach_unknown(node, labels, ref, 0) else foreach_known(node, labels, added))
+    }
+
+    companion object {
+        val ITERATOR = SignatureParser("Ljava/lang/Iterable;iterator()Ljava/util/Iterator;").parseQualifiedMethodSignature()
+        val HAS_NEXT = SignatureParser("Ljava/util/Iterator;hasNext()Z").parseQualifiedMethodSignature()
+        val NEXT = SignatureParser("Ljava/util/Iterator;next()Ljava/lang/Object;").parseQualifiedMethodSignature()
+
+        private val ADDERS = setOf("add", "addFirst", "addLast", "addElement", "offer", "offerFirst", "offerLast", "push", "put")
     }
 }
 
-class while_loop(val condition: Expression, val body: Statement): InterpretedInstruction() {
-    var counter = 0
+abstract class foreach(val node: EnhancedForStatement, val labels: Set<String>): InterpretedInstruction() {
+    /** Executes the body with the element that [element] leaves on the stack, and then [next]. */
+    protected fun iterate(frame: InterpretedExecutionFrame, element: InterpretedInstruction, next: InterpretedInstruction) {
+        frame.run(next)
+        frame.control.push(ContinueScope(frame, labels))
+        frame.locals.push()
 
+        val variable = node.parameter.resolveBinding()
+        val type = Construction.typeOf(variable.type)
+        frame.run(allocate(variable.name, type), element, cast(type), store(variable.name, type), decode_stmt(node.body), block_pop, scope_pop)
+    }
+
+    protected fun limitReached(ctx: ExecutionContext, count: Int): Boolean {
+        val reached = count >= ctx.config.maxLoopExecutions
+        if (reached) ctx.records.add(TraceRecord.Truncated("Loop limit"))
+        return reached
+    }
+}
+
+class foreach_array(node: EnhancedForStatement, labels: Set<String>, val ref: ReferenceValue, val index: Int): foreach(node, labels) {
     override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val result = frame.pop()
+        val size = Operators.arrayOf(ctx, ref).length()
+        val more = if (size is StackInt) StackBoolean(index < size.value)
+        else Operators.binary(ctx, BinaryOperator.LESS, StackType.INT, StackInt(index), size)
 
-        if (counter < ctx.config.maxLoopExecutions) {
-            if (result is StackBoolean) {
-                if (result.value) {
-                    frame.instructions.push(this)
-                    frame.instructions.push(decode_expr(condition))
-                    frame.instructions.push(decode_stmt(body))
-                }
-            } else {
-                frame.instructions.push(decode_stmt(body))
+        ctx.branch(more, {
+            if (!limitReached(it, index)) {
+                val element = perform("element $index") { c, f -> f.push(Operators.load(c, ref, StackInt(index))) }
+                iterate(it.currentFrame as InterpretedExecutionFrame, element, foreach_array(node, labels, ref, index + 1))
             }
-        }
+        }, { })
+    }
+}
 
-        counter++
+class foreach_known(node: EnhancedForStatement, labels: Set<String>, val values: List<StackValue>): foreach(node, labels) {
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
+        if (values.isNotEmpty()) iterate(frame, push(values.first()), foreach_known(node, labels, values.drop(1)))
+    }
+}
+
+/** Iterates over a collection whose elements are unknown, as is how many there are. */
+class foreach_unknown(node: EnhancedForStatement, labels: Set<String>, val ref: ReferenceValue, val count: Int): foreach(node, labels) {
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
+        val type = Construction.typeOf(node.parameter.resolveBinding().type)
+        validateSignatures(ctx, type)
+
+        val more = ctx.heapArea.allocateSymbolic(ctx, PrimitiveTypeSignature.BOOLEAN)
+        ctx.records.add(TraceRecord.InstanceLibraryMethodCall(foreach_start.HAS_NEXT, ref, emptyArray(), more))
+
+        ctx.branch(more, {
+            if (!limitReached(it, count)) {
+                val element = perform("next element") { c, f ->
+                    val value = c.heapArea.allocateSymbolic(c, type, mayBeNull = false)
+                    c.records.add(TraceRecord.InstanceLibraryMethodCall(foreach_start.NEXT, ref, emptyArray(), value))
+                    f.push(value)
+                }
+                iterate(it.currentFrame as InterpretedExecutionFrame, element, foreach_unknown(node, labels, ref, count + 1))
+            }
+        }, { })
+    }
+}
+
+/** Iterates using an iterator on the stack that the program provides. */
+class foreach_iterator(node: EnhancedForStatement, labels: Set<String>): foreach(node, labels) {
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
+        val iterator = frame.pop() as ReferenceValue
+        frame.run(push(iterator), invoke_virtual(foreach_start.HAS_NEXT), step(iterator, 0))
+    }
+
+    private inner class step(val iterator: ReferenceValue, val count: Int): InterpretedInstruction() {
+        override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
+            ctx.branch(frame.pop(), {
+                if (!limitReached(it, count)) {
+                    val f = it.currentFrame as InterpretedExecutionFrame
+                    val next = perform("has next") { _, g -> g.run(push(iterator), invoke_virtual(foreach_start.HAS_NEXT), step(iterator, count + 1)) }
+                    val element = perform("next") { _, g -> g.run(push(iterator), invoke_virtual(foreach_start.NEXT)) }
+                    iterate(f, element, next)
+                }
+            }, { })
+        }
     }
 }
 
@@ -1132,264 +664,86 @@ class while_loop(val condition: Expression, val body: Statement): InterpretedIns
 //  Conditional
 //
 
-class conditional_if(val then: Statement, val otherwise: Statement?): InterpretedInstruction() {
+/** Continues with one of two sequences, by a condition on the stack. */
+class conditional(val then: List<InterpretedInstruction>, val otherwise: List<InterpretedInstruction>): InterpretedInstruction() {
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) = ctx.branch(
+        frame.pop(),
+        { (it.currentFrame as InterpretedExecutionFrame).run(then) },
+        { (it.currentFrame as InterpretedExecutionFrame).run(otherwise) }
+    )
+}
+
+/** Compares a value on the stack with each case in turn. */
+class switch_start(val statements: List<Statement>, val isEnum: Boolean): InterpretedInstruction() {
     override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val condition = frame.pop()
-
-        if (condition is StackBoolean) {
-            if (condition.value) {
-                frame.instructions.push(decode_stmt(then))
-            } else if (otherwise != null) {
-                frame.instructions.push(decode_stmt(otherwise))
-            }
+        val top = frame.pop()
+        val value = if (top is ReferenceValue && !isEnum) {
+            val obj = ctx.heapArea.dereference(top)
+            if (obj is BoxedStringObject) top else Operators.unbox(ctx, top, PrimitiveTypeDescriptor.INT)
         } else {
-
-            ctx.fork {
-                it.records.add(TraceRecord.Assertion(condition, false))
-                if (otherwise != null)
-                    (it.currentFrame as InterpretedExecutionFrame).instructions.push(decode_stmt(otherwise))
-            }
-
-            ctx.records.add(TraceRecord.Assertion(condition, true))
-            frame.instructions.push(decode_stmt(then))
+            if (top is ReferenceValue) ctx.heapArea.dereference(top)
+            top
         }
+
+        val cases = statements.indices.filter { (statements[it] as? SwitchCase)?.isDefault == false }
+        frame.run(switch_case(statements, cases, value))
     }
 }
 
-class conditional_ternary(val then: Expression, val otherwise: Expression): InterpretedInstruction() {
+class switch_case(val statements: List<Statement>, val remaining: List<Int>, val value: StackValue): InterpretedInstruction() {
     override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val condition = frame.pop()
-
-        if (condition is StackBoolean) {
-            if (condition.value) {
-                frame.instructions.push(decode_expr(then))
-            } else {
-                frame.instructions.push(decode_expr(otherwise))
-            }
-        } else {
-
-            ctx.fork {
-                it.records.add(TraceRecord.Assertion(condition, false))
-                (it.currentFrame as InterpretedExecutionFrame).instructions.push(decode_expr(otherwise))
-            }
-
-            ctx.records.add(TraceRecord.Assertion(condition, true))
-            frame.instructions.push(decode_expr(then))
+        val index = remaining.firstOrNull()
+        if (index == null) {
+            val default = statements.indexOfFirst { (it as? SwitchCase)?.isDefault == true }
+            if (default >= 0) enter(frame, default)
+            return
         }
+
+        val case = statements[index] as SwitchCase
+        ctx.branch(
+            matches(ctx, frame, case.expression),
+            { enter(it.currentFrame as InterpretedExecutionFrame, index) },
+            { (it.currentFrame as InterpretedExecutionFrame).run(switch_case(statements, remaining.drop(1), value)) }
+        )
     }
-}
 
-class conditional_switch(val statements: List<Statement>): InterpretedInstruction() {
+    private fun enter(frame: InterpretedExecutionFrame, index: Int) =
+        frame.run(statements.drop(index + 1).filter { it !is SwitchCase }.map { decode_stmt(it) })
 
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val value = frame.pop()
+    private fun matches(ctx: ExecutionContext, frame: InterpretedExecutionFrame, label: Expression): StackValue {
+        val constant = label.resolveConstantExpressionValue()
+
+        if (constant == null) {
+            // The name of an enum constant
+            val variable = (label as Name).resolveBinding() as IVariableBinding
+            val type = Construction.signature(variable.declaringClass)
+            validateSignatures(ctx, type)
+            ctx.classArea.requireInitialised(type)
+
+            val other = ctx.classArea.getClass(type).getStaticField(ctx, variable.name, type).value
+            return equal(ctx, value as ReferenceValue, other as ReferenceValue, ctx.heapArea.peek(value) is ConcreteObject)
+        }
 
         if (value is ReferenceValue) {
-            val obj = ctx.heapArea.dereference(value)
-
-            if (obj is BoxedStackValueObject) {
-                val boxedValue = obj.value
-                handleStackValue(ctx, frame, boxedValue)
-
-            } else if (obj is BoxedStringObject) {
-                val str = obj.value
-                handleStringValue(ctx, frame, value, str)
-
-            } else {
-                TODO("ENUM support for switch")
+            val other = ctx.heapArea.getOrAllocateString(constant as String)
+            val text = (ctx.heapArea.peek(value) as BoxedStringObject).value
+            if (text is ConcreteStringValue) {
+                val result = StackBoolean(text.value == constant)
+                ctx.records.add(TraceRecord.StackTransformation(value, other.ref(), result, BinaryOperator.EQUALS))
+                return result
             }
-        } else {
-            handleStackValue(ctx, frame, value)
+            return equal(ctx, value, other.ref(), false)
         }
+
+        val number = if (constant is Char) constant.code else (constant as Number).toInt()
+        return Operators.binary(ctx, BinaryOperator.EQUALS, StackType.INT, Operators.convert(ctx, value, StackType.INT), StackInt(number))
     }
 
-    private fun handleStringValue(ctx: ExecutionContext, frame: InterpretedExecutionFrame, ref: ReferenceValue, value: StringValue) {
-        if (value is ConcreteStringValue) {
-            for (i in 0 until statements.size) {
-                val statement = statements[i]
+    private fun equal(ctx: ExecutionContext, lhs: ReferenceValue, rhs: ReferenceValue, isCertain: Boolean): StackValue {
+        val result = if (isCertain || lhs == rhs) StackBoolean(lhs == rhs)
+        else BinaryOperationValue(lhs, rhs, StackType.BOOLEAN, BinaryOperator.EQUALS)
 
-                if (statement is SwitchCase) {
-                    if (statement.isDefault) {
-                        statements.subList(i+1, statements.size-1)
-                            .reversed()
-                            .forEach { frame.instructions.push(decode_stmt(it)) }
-
-                    } else {
-
-                        if (statement.expression is SimpleName) {
-                            val expr = statement.expression as SimpleName
-                            val binding = expr.resolveBinding() as IVariableBinding
-
-                            val dcls = ctx.classArea.getClass(binding.declaringClass.signature() as ClassTypeSignature)
-                            val field = dcls.getStaticField(ctx, binding.name, binding.type.signature())
-                            val fval = field.value as StackReference
-                            val strobj = ctx.heapArea.dereference(fval) as BoxedStringObject
-
-                            val strval = strobj.value as ConcreteStringValue
-                            val str = strval.value
-
-                            val match = value.value == str
-                            if (match) {
-                                statements.subList(i+1, statements.size-1)
-                                    .reversed()
-                                    .forEach { frame.instructions.push(decode_stmt(it)) }
-                            }
-
-                        } else {
-                            val expr = statement.expression as StringLiteral
-                            val match = value.value == expr.literalValue
-
-                            if (match) {
-                                statements.subList(i+1, statements.size-1)
-                                    .reversed()
-                                    .forEach { frame.instructions.push(decode_stmt(it)) }
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-
-            // This thread will execute the default, or skip if none
-            for (i in 0 until statements.size) {
-                val statement = statements[i]
-
-                if (statement is SwitchCase) {
-                    if (statement.isDefault) {
-                        statements.subList(i+1, statements.size-1)
-                            .reversed()
-                            .forEach { frame.instructions.push(decode_stmt(it)) }
-
-                        for (j in i downTo 0) {
-                            val reverseStatement = statements[j]
-                            if (reverseStatement is SwitchCase && !reverseStatement.isDefault) {
-                                frame.instructions.push(tracehook { TraceRecord.Assertion(it.currentFrame.pop(), false) })
-                                frame.instructions.push(equals)
-                                frame.instructions.push(decode_expr(reverseStatement.expression))
-                                frame.instructions.push(push(ref))
-                            }
-                        }
-
-                    } else {
-                        ctx.fork { ctx ->
-                            val forkFrame = (ctx.currentFrame as InterpretedExecutionFrame)
-                            statements.subList(i+1, statements.size-1)
-                                .reversed()
-                                .forEach { forkFrame.instructions.push(decode_stmt(it)) }
-
-                            for (j in i downTo 0) {
-                                val reverseStatement = statements[j]
-                                if (reverseStatement is SwitchCase && !reverseStatement.isDefault) {
-                                    forkFrame.instructions.push(tracehook { TraceRecord.Assertion(it.currentFrame.pop(), false) })
-                                    forkFrame.instructions.push(equals)
-                                    forkFrame.instructions.push(decode_expr(reverseStatement.expression))
-                                    forkFrame.instructions.push(push(ref))
-                                }
-                            }
-
-                            forkFrame.instructions.push(tracehook { TraceRecord.Assertion(it.currentFrame.pop(), true) })
-                            forkFrame.instructions.push(equals)
-                            forkFrame.instructions.push(decode_expr(statement.expression))
-                            forkFrame.instructions.push(push(ref))
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private fun handleStackValue(ctx: ExecutionContext, frame: InterpretedExecutionFrame, value: StackValue) {
-
-        if (value is ReferenceValue)
-            throw IllegalStateException("INVALID INPUT: ${value.javaClass}")
-
-        if (value is ConcreteValue<*>) {
-            for (i in 0 until statements.size) {
-                val statement = statements[i]
-
-                if (statement is SwitchCase) {
-                    if (statement.isDefault) {
-                        statements.subList(i+1, statements.size)
-                            .reversed()
-                            .forEach { frame.instructions.push(decode_stmt(it)) }
-
-                    } else {
-                        var expr = statement.expression
-                        while (expr is ParenthesizedExpression) expr = expr.expression
-
-                        val match = when (expr) {
-                            is NumberLiteral -> expr.token == value.value.toString()
-                            is CharacterLiteral -> expr.charValue() == value.value
-
-                            else -> throw IllegalArgumentException("Unknown literal in switch statement $expr")
-                        }
-
-                        if (match) {
-                            statements.subList(i+1, statements.size)
-                                .reversed()
-                                .forEach { frame.instructions.push(decode_stmt(it)) }
-                        }
-                    }
-                }
-            }
-        } else {
-
-            // This thread will execute the default, or skip if none
-            for (i in 0 until statements.size) {
-                val statement = statements[i]
-
-                if (statement is SwitchCase) {
-                    if (statement.isDefault) {
-                        val stats = statements.subList(i+1, statements.size)
-                        stats.reversed()
-                            .forEach { frame.instructions.push(decode_stmt(it)) }
-
-                        for (j in i downTo 0) {
-                            val reverseStatement = statements[j]
-                            if (reverseStatement is SwitchCase && !reverseStatement.isDefault) {
-                                frame.instructions.push(tracehook { TraceRecord.Assertion(it.currentFrame.pop(), false) })
-                                frame.instructions.push(equals)
-                                frame.instructions.push(decode_expr(reverseStatement.expression))
-                                frame.instructions.push(push(value))
-                            }
-                        }
-
-                    } else {
-                        ctx.fork { ctx ->
-                            val forkFrame = (ctx.currentFrame as InterpretedExecutionFrame)
-                            val stats = statements.subList(i+1, statements.size)
-                            stats.reversed()
-                                .forEach { frame.instructions.push(decode_stmt(it)) }
-
-                            for (j in i downTo 0) {
-                                val reverseStatement = statements[j]
-                                if (reverseStatement is SwitchCase && !reverseStatement.isDefault) {
-                                    forkFrame.instructions.push(tracehook { TraceRecord.Assertion(it.currentFrame.pop(), false) })
-                                    forkFrame.instructions.push(equals)
-                                    forkFrame.instructions.push(decode_expr(reverseStatement.expression))
-                                    forkFrame.instructions.push(push(value))
-                                }
-                            }
-
-                            forkFrame.instructions.push(tracehook { TraceRecord.Assertion(it.currentFrame.pop(), true) })
-                            forkFrame.instructions.push(equals)
-                            forkFrame.instructions.push(decode_expr(statement.expression))
-                            forkFrame.instructions.push(push(value))
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-//
-//  Tracing
-//
-
-class tracehook(val handle: (ExecutionContext) -> TraceRecord): InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
-        val record = handle(ctx)
-        ctx.records.add(record)
+        ctx.records.add(TraceRecord.StackTransformation(lhs, rhs, result, BinaryOperator.EQUALS))
+        return result
     }
 }

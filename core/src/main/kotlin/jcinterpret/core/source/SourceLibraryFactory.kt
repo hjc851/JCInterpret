@@ -8,73 +8,23 @@ import org.eclipse.jdt.core.dom.*
 
 object SourceLibraryFactory {
     fun build(compilationUnits: List<CompilationUnit>): SourceLibrary {
-        val builder = Builder()
-        val visitor = Visitor(builder)
+        val visitor = Visitor()
         compilationUnits.forEach { it.accept(visitor) }
-        return builder.build()
+        return SourceLibrary(visitor.types, visitor.methods, visitor.functions)
     }
 
-    class Builder {
-        private val typeDeclarations: MutableMap<TypeSignature, AbstractTypeDeclaration> = mutableMapOf()
-        private val methodDeclarations: MutableMap<QualifiedMethodSignature, MethodDeclaration> = mutableMapOf()
-        private val fieldDeclarations: MutableMap<String, VariableDeclarationFragment> = mutableMapOf()
+    private class Visitor: ASTVisitor() {
+        val types = mutableMapOf<TypeSignature, ClassBody>()
+        val methods = mutableMapOf<QualifiedMethodSignature, MethodDeclaration>()
+        val functions = mutableMapOf<String, Expression>()
 
-        fun add(type: AbstractTypeDeclaration): Builder {
-            val binding = type.resolveBinding()
-            val sig = binding.signature()
-            typeDeclarations[sig] = type
-            return this
-        }
-
-        fun add(method: MethodDeclaration): Builder {
-            val binding = method.resolveBinding()
-            val sig = binding.qualifiedSignature()
-            methodDeclarations[sig] = method
-            return this
-        }
-
-        fun add(fielddec: VariableDeclarationFragment): Builder {
-            val binding = fielddec.resolveBinding()
-            val dclasssig = binding.declaringClass.signature()
-            val name = binding.name
-            val sig = "$dclasssig.$name"
-            fieldDeclarations[sig] = fielddec
-            return this
-        }
-
-        fun build(): SourceLibrary {
-            val store = SourceLibrary (
-                typeDeclarations.toMap(), methodDeclarations.toMap(), fieldDeclarations.toMutableMap()
-            )
-
-            return store
-        }
-    }
-
-    class Visitor(val builder: Builder): ASTVisitor() {
-        override fun visit(node: MethodDeclaration): Boolean {
-            builder.add(node)
-            return super.visit(node)
-        }
-
-        override fun visit(node: FieldDeclaration): Boolean {
-            node.fragments().forEach {
-                it as VariableDeclarationFragment
-
-                builder.add(it)
+        override fun preVisit(node: ASTNode) {
+            when (node) {
+                is AbstractTypeDeclaration -> node.resolveBinding()?.let { types[it.signature()] = ClassBody(it, node) }
+                is AnonymousClassDeclaration -> node.resolveBinding()?.let { types[it.signature()] = ClassBody(it, node) }
+                is MethodDeclaration -> node.resolveBinding()?.let { methods[it.qualifiedSignature()] = node }
+                is LambdaExpression, is MethodReference -> functions[SourceLibrary.functionId(node as Expression)] = node
             }
-
-            return super.visit(node)
-        }
-
-        override fun visit(node: TypeDeclaration): Boolean {
-            builder.add(node)
-            return super.visit(node)
-        }
-
-        override fun visit(node: EnumDeclaration): Boolean {
-            builder.add(node)
-            return super.visit(node)
         }
     }
 }

@@ -44,6 +44,7 @@ object Halt : SyntheticInstruction() {
 class InvokeStatic(val sig: QualifiedMethodSignature): SyntheticInstruction() {
     override fun execute(ctx: ExecutionContext, frame: SyntheticExecutionFrame) {
         validateSignatures(ctx, sig)
+        ctx.classArea.requireInitialised(sig.declaringClassSignature)
 
         // Get parameters + self from current frame
         val paramCount = sig.methodSignature.typeSignature.argumentTypes.size
@@ -82,11 +83,13 @@ class InvokeVirtual(val sig: MethodSignature): SyntheticInstruction() {
 //  Allocation
 //
 
-class AllocateSymbolic(val type: TypeSignature): SyntheticInstruction() {
+class AllocateSymbolic(val type: TypeSignature, val mayBeNull: Boolean = true): SyntheticInstruction() {
     override fun execute(ctx: ExecutionContext, frame: SyntheticExecutionFrame) {
         validateSignatures(ctx, type)
+        // Running an instance method implies that its class has been initialised
+        if (!mayBeNull && type is ClassTypeSignature) ctx.classArea.requireInitialised(type)
 
-        val symb = ctx.heapArea.allocateSymbolic(ctx, type)
+        val symb = ctx.heapArea.allocateSymbolic(ctx, type, mayBeNull)
         frame.push(symb)
     }
 }

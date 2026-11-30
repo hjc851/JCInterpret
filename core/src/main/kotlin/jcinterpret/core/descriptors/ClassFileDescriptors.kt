@@ -67,6 +67,7 @@ class ClassFileFieldDescriptor (
 ): FieldDescriptor() {
     override val name: String = node.name
     override val type: TypeSignature = SignatureParser(node.desc).parseTypeSignature()
+    override val constant: Any? get() = node.value
 
     override val isStatic get() = node.access and Opcodes.ACC_STATIC != 0
 }

@@ -5,5 +5,13 @@ data class ExecutionConfig (
     val loggingEnabled: Boolean = false,
     val maxRecursiveCalls: Int = 5,
     val maxLoopExecutions: Int = 10,
-    val allMethodCoverage: Boolean = false
+
+    /** Treat calls made by the entry point as library calls, for when every method is an entry point. */
+    val allMethodCoverage: Boolean = false,
+
+    /** How many paths are explored from an entry point before forks stop being followed. */
+    val maxPaths: Int = 1000,
+
+    /** How many instructions one path may execute. */
+    val maxInstructions: Int = 1_000_000
 )

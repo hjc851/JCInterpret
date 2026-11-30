@@ -92,6 +92,9 @@ abstract class FieldDescriptor: Descriptor {
 
     abstract val isStatic: Boolean
 
+    /** The value of a compile-time constant, which a field has even before its class is initialised. */
+    open val constant: Any? get() = null
+
     override fun toString(): String {
         return "$name: $type"
     }

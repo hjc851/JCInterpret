@@ -1,6 +1,5 @@
 package jcinterpret.testconsole.external
 
-import jcinterpret.core.ctx.frame.interpreted.sub
 import jcinterpret.testconsole.pipeline.SingleGraphProcessor
 import jcinterpret.testconsole.utils.FileUtils
 import jcinterpret.testconsole.utils.Forker

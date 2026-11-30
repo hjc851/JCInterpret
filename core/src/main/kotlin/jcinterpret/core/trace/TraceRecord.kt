@@ -32,6 +32,7 @@ import java.io.Serializable
     JsonSubTypes.Type(TraceRecord.Stringification::class),
     JsonSubTypes.Type(TraceRecord.Assertion::class),
     JsonSubTypes.Type(TraceRecord.Halt::class),
+    JsonSubTypes.Type(TraceRecord.Truncated::class),
     JsonSubTypes.Type(TraceRecord.UncaughtException::class)
 )
 @JsonTypeInfo(use= JsonTypeInfo.Id.CLASS, include= JsonTypeInfo.As.PROPERTY, property="@class")
@@ -71,6 +72,8 @@ abstract class TraceRecord: Serializable {
     data class Assertion(val condition: StackValue, val truth: Boolean): TraceRecord() { override fun <T> accept(visitor: Visitor<T>, arg: T) { visitor.visit(this, arg) } }
 
     data class Halt(val msg: String): TraceRecord() { override fun <T> accept(visitor: Visitor<T>, arg: T) { visitor.visit(this, arg) } }
+    /** The path was cut short by a limit, so what follows may not be reachable as recorded. */
+    data class Truncated(val reason: String): TraceRecord() { override fun <T> accept(visitor: Visitor<T>, arg: T) { visitor.visit(this, arg) } }
     data class UncaughtException(val type: ClassTypeSignature): TraceRecord() { override fun <T> accept(visitor: Visitor<T>, arg: T) { visitor.visit(this, arg) } }
 
     //
@@ -98,5 +101,6 @@ abstract class TraceRecord: Serializable {
         abstract fun visit(record: Assertion, arg: T)
         abstract fun visit(record: Halt, arg: T)
         abstract fun visit(record: UncaughtException, arg: T)
+        open fun visit(record: Truncated, arg: T) { }
     }
 }

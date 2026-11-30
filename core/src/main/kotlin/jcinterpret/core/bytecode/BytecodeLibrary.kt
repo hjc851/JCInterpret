@@ -12,6 +12,8 @@ class BytecodeLibrary(
     private val methodDeclarations: Map<QualifiedMethodSignature, ClassFileMethodDescriptor>,
     private val fieldDeclarations: Map<String, ClassFileFieldDescriptor>
 ) {
+    fun isDeclared(type: ClassTypeSignature) = typeDeclarations.containsKey(type)
+
     fun getDeclaration(type: ClassTypeSignature): ClassFileClassTypeDescriptor? {
         return typeDeclarations[type]
     }

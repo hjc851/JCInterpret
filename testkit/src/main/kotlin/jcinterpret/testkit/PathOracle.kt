@@ -18,6 +18,7 @@ class UnboundSymbol(message: String): Exception(message)
 class PathEvaluator(private val trace: ExecutionTrace, arguments: List<Any?>, private val concreteOnly: Boolean = false) {
 
     private val symbols = mutableMapOf<Int, Any>()
+    private val objects = mutableMapOf<Int, Any?>()
 
     init {
         val parameters = trace.records.filterIsInstance<TraceRecord.EntryParameter>().map { it.ref }
@@ -29,9 +30,10 @@ class PathEvaluator(private val trace: ExecutionTrace, arguments: List<Any?>, pr
         when (parameter) {
             is SymbolicValue -> symbols[parameter.symbol] = argument!!
             is StackReference -> {
-                val obj = trace.heapArea.dereference(parameter)
-                if (obj is SymbolicArray && argument is Array<*>) symbols[obj.size.symbol] = argument.size
-                if (obj is BoxedStackValueObject) bind(obj.value, argument)
+                objects[parameter.id] = argument
+                val obj = trace.heapArea.peek(parameter)
+                if (obj is SymbolicArray && argument is Array<*>) symbols[(obj.size as SymbolicValue).symbol] = argument.size
+                if (obj is BoxedStackValueObject && argument != null) bind(obj.value, argument)
             }
         }
     }
@@ -84,7 +86,8 @@ class PathEvaluator(private val trace: ExecutionTrace, arguments: List<Any?>, pr
     }
 
     private fun dereference(ref: StackReference): Any? {
-        val obj = trace.heapArea.dereference(ref)
+        if (ref.id in objects) return objects[ref.id]
+        val obj = trace.heapArea.peek(ref)
         if (obj is BoxedStackValueObject) return evaluate(obj.value)
         val str = (obj as? BoxedStringObject)?.value
         if (str is ConcreteStringValue) return str.value
@@ -114,6 +117,10 @@ class PathEvaluator(private val trace: ExecutionTrace, arguments: List<Any?>, pr
     }
 
     private fun operate(op: BinaryOperator, lhs: Any?, rhs: Any?): Any {
+        if (op == BinaryOperator.EQUALS && (lhs == null || rhs == null)) return lhs == rhs
+
+        if (lhs is String && rhs is String && op == BinaryOperator.EQUALS) return lhs == rhs
+
         if (lhs is Boolean && rhs is Boolean) return when (op) {
             BinaryOperator.AND -> lhs && rhs
             BinaryOperator.OR -> lhs || rhs

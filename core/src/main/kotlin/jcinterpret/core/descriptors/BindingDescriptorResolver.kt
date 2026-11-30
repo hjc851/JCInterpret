@@ -4,6 +4,7 @@ import jcinterpret.signature.ClassTypeSignature
 import jcinterpret.signature.QualifiedMethodSignature
 import org.eclipse.jdt.core.dom.*
 
+
 class BindingDescriptorResolver (
     compilationUnits: List<CompilationUnit>
 ): DescriptorResolver() {
@@ -18,23 +19,15 @@ class BindingDescriptorResolver (
     }
 
     private inner class Visitor : ASTVisitor() {
-        override fun visit(type: TypeDeclaration): Boolean {
-            val binding = type.resolveBinding()
+        override fun preVisit(node: ASTNode) {
+            val binding = when (node) {
+                is AbstractTypeDeclaration -> node.resolveBinding()
+                is AnonymousClassDeclaration -> node.resolveBinding()
+                else -> null
+            } ?: return
+
             val desc = TypeBindingClassTypeDescriptor(binding)
             classes[desc.signature] = desc
-            return true
-        }
-
-        override fun visit(type: EnumDeclaration): Boolean {
-            val desc = TypeBindingClassTypeDescriptor(type.resolveBinding())
-            classes[desc.signature] = desc
-            return true
-        }
-
-        override fun visit(type: AnnotationTypeDeclaration): Boolean {
-            val desc = TypeBindingClassTypeDescriptor(type.resolveBinding())
-            classes[desc.signature] = desc
-            return true
         }
     }
 

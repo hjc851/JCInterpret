@@ -30,11 +30,10 @@ object JavaConcolicInterpreterFactory {
         config: ExecutionConfig = ExecutionConfig()
     ): JavaConcolicInterpreter {
 
-        val contexts = mutableListOf<ExecutionContext>()
-        val interpreter = JavaConcolicInterpreter(contexts)
+        val interpreter = JavaConcolicInterpreter()
 
         val ctx = buildSourceCodeExecutionContext(mode, entryPoint, descLibrary, srcLibrary, bcLibrary, interpreter, config)
-        contexts.add(ctx)
+        interpreter.addContext(ctx)
 
         return interpreter
     }
@@ -70,7 +69,7 @@ object JavaConcolicInterpreterFactory {
             }
 
             instructions.push(Tracehook { TraceRecord.EntryScope((it.currentFrame.peek()) as StackReference) })
-            instructions.push(AllocateSymbolic(entryPoint.declaringClassSignature))
+            instructions.push(AllocateSymbolic(entryPoint.declaringClassSignature, mayBeNull = false))
         }
 
         instructions.push(Tracehook { TraceRecord.EntryMethod(methodDescriptor.qualifiedSignature) })

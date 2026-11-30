@@ -1,7 +1,8 @@
 package jcinterpret.core.ctx.meta
 
-import jcinterpret.core.control.HaltException
+import jcinterpret.core.control.JavaFault
 import jcinterpret.core.ctx.ExecutionContext
+import jcinterpret.core.ctx.Operators
 import jcinterpret.core.memory.heap.*
 import jcinterpret.core.memory.stack.*
 import jcinterpret.signature.*
@@ -10,7 +11,10 @@ import java.io.Serializable
 class HeapArea (
     private var counter: Int,
     val storage: MutableMap<Int, HeapValue>,
-    val literalRefs: MutableMap<Any, Int>
+    val literalRefs: MutableMap<Any, Int>,
+    // Objects that may turn out to be null, and those that have
+    private val nullable: MutableSet<Int> = mutableSetOf(),
+    private val nulls: MutableSet<Int> = mutableSetOf()
 ): Serializable {
     
     //
@@ -35,15 +39,31 @@ class HeapArea (
     //  Symbolic
     //
 
-    fun allocateSymbolic(ctx: ExecutionContext, type: TypeSignature): StackValue {
-        return when (type) {
-            is PrimitiveTypeSignature -> allocateSymbol(ctx, type)
-            is ClassTypeSignature -> allocateSymbolicObject(ctx, type).ref()
-            is ArrayTypeSignature -> allocateSymbolicArray(ctx, type).ref()
+    /** A value of unknown origin. References may be null unless said otherwise. */
+    fun allocateSymbolic(ctx: ExecutionContext, type: TypeSignature, mayBeNull: Boolean = true): StackValue = when (type) {
+        is PrimitiveTypeSignature -> allocateSymbol(ctx, type)
+        is ClassTypeSignature -> allocateSymbolicObject(ctx, type).ref().also { if (mayBeNull) nullable.add(it.id) }
+        is ArrayTypeSignature -> allocateSymbolicArray(ctx, type).ref().also { if (mayBeNull) nullable.add(it.id) }
 
-            else -> throw IllegalStateException("Unknown type signature $type (${type::class.java})")
-        }
+        else -> throw IllegalStateException("Unknown type signature $type (${type::class.java})")
     }
+
+    //
+    //  Null
+    //
+
+    fun isNull(ref: ReferenceValue) = ref.id == 0 || ref.id in nulls
+
+    /** Whether nothing yet says if a reference is null. */
+    fun mayBeNull(ref: ReferenceValue) = ref.id in nullable
+
+    fun decideNull(ref: ReferenceValue, isNull: Boolean) {
+        nullable.remove(ref.id)
+        if (isNull) nulls.add(ref.id)
+    }
+
+    fun copy(values: MutableMap<Int, HeapValue>) =
+        HeapArea(currentId(), values, literalRefs.toMutableMap(), nullable.toMutableSet(), nulls.toMutableSet())
 
     fun allocateSymbol(ctx: ExecutionContext, type: PrimitiveTypeSignature): SymbolicValue {
         val desc = ctx.descriptorLibrary.getDescriptor(type)
@@ -164,11 +184,11 @@ class HeapArea (
 
     fun allocateObject(ctx: ExecutionContext, type: ClassTypeSignature): ObjectType {
 
+        // What their constructors make of the arguments is not known
         if (type.className == "java/lang/String")
-            return getOrAllocateString("")
+            return allocateSymbolicString(ctx)
 
-        if (type.className == "java/lang/Integer")
-            return allocateSymbolicBoxedObject(ctx, type, PrimitiveTypeSignature.INT)
+        Operators.primitiveOf(type)?.let { return allocateSymbolicBoxedObject(ctx, type, it.signature) }
 
         val id = nextId()
         val obj = ConcreteObject(id, type, mutableMapOf())
@@ -176,11 +196,23 @@ class HeapArea (
         return obj
     }
 
+    fun allocateArray(type: ArrayTypeSignature, size: StackValue): SymbolicArray {
+        val array = SymbolicArray(nextId(), type, mutableMapOf(), size, zeroed = true)
+        storage[array.id] = array
+        return array
+    }
+
+    fun allocateFunction(type: ClassTypeSignature, implementation: String, captures: List<StackValue>): FunctionObject {
+        val function = FunctionObject(nextId(), type, mutableMapOf(), implementation, captures)
+        storage[function.id] = function
+        return function
+    }
+
     //
     //  Promotion
     //
 
-    fun promote(ctx: ExecutionContext, value: StackReference, type: ReferenceTypeSignature) {
+    fun promote(ctx: ExecutionContext, value: ReferenceValue, type: ReferenceTypeSignature) {
 
         val id = value.id
         val existing = storage[id]!! as ObjectType
@@ -196,8 +228,6 @@ class HeapArea (
             type == BoxedTypeSignature.DOUBLE       -> BoxedStackValueObject(id, type as ClassTypeSignature, allocateSymbol(ctx, PrimitiveTypeSignature.DOUBLE))
 
             type.toString() == "Ljava/lang/String;"     -> BoxedStringObject(id, type as ClassTypeSignature, SymbolicStringValue(nextId()))
-            type.toString() == "Ljava/lang/Class;"      -> TODO()
-
             type is ArrayTypeSignature -> SymbolicArray(id, type, mutableMapOf(), allocateSymbol(ctx, PrimitiveTypeSignature.INT))
 
             type is ClassTypeSignature -> SymbolicObject(id, type, existing.fields)
@@ -213,11 +243,15 @@ class HeapArea (
     //  Deref
     //
 
-    fun dereference(ref: ReferenceValue): HeapValue = dereference(ref.id)
-    fun dereference(id: Int): HeapValue {
-        if (id == 0)
-            throw HaltException("Null pointer exception")
-        else
-            return storage[id]!!
+    /** The object referred to. Using it settles that the reference is not null. */
+    fun dereference(ref: ReferenceValue): HeapValue {
+        if (isNull(ref)) throw JavaFault("java/lang/NullPointerException")
+        nullable.remove(ref.id)
+        return storage.getValue(ref.id)
     }
+
+    /** The object referred to, without implying that the program can use it. */
+    fun peek(ref: ReferenceValue): HeapValue = storage.getValue(ref.id)
+
+    fun classOf(ref: ReferenceValue): TypeSignature = (peek(ref) as ClassObject).value
 }

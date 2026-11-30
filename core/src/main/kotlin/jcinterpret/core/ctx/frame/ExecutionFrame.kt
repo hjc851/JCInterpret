@@ -1,6 +1,7 @@
 package jcinterpret.core.ctx.frame
 
 import jcinterpret.core.ctx.ExecutionContext
+import jcinterpret.core.memory.stack.ReferenceValue
 import jcinterpret.core.memory.stack.StackNil
 import jcinterpret.core.memory.stack.StackValue
 import jcinterpret.signature.QualifiedMethodSignature
@@ -9,6 +10,9 @@ abstract class ExecutionFrame {
     abstract val isFinished: Boolean
 
     abstract fun executeNextInstruction(ctx: ExecutionContext)
+
+    /** Continues with a handler for [exception], if this frame has one. */
+    open fun handle(ctx: ExecutionContext, exception: ReferenceValue): Boolean = false
 
     abstract fun push(value: StackValue)
     abstract fun pop(): StackValue
@@ -24,4 +28,7 @@ abstract class ExecutionFrame {
 
 abstract class MethodBoundExecutionFrame: ExecutionFrame() {
     abstract val method: QualifiedMethodSignature
+
+    /** Whether this runs the static initialisers of a class. */
+    val isInitialiser get() = method.methodSignature.name == "<clinit>"
 }

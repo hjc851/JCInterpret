@@ -64,7 +64,7 @@ object ExecutionGraphBuilder {
         }
 
         private val stackValueIdentityCache = IdentityHashMap<ConcreteValue<*>, Node>()
-        private val stackValueEqualityCache = HashMap<ComputedValue, Node>()
+        private val stackValueEqualityCache = IdentityHashMap<ComputedValue, Node>()
 
         private fun nodeFor(value: StackValue): Node {
             when (value) {
@@ -127,7 +127,7 @@ object ExecutionGraphBuilder {
         }
 
         private val stringValueCache = HashMap<String, Node>()
-        private val equalityStringValueCache = HashMap<CompositeStringValue, Node>()
+        private val equalityStringValueCache = IdentityHashMap<CompositeStringValue, Node>()
         private val stackValueStringValueCache = IdentityHashMap<StackValue, Node>()
 
         private fun nodeFor(str: StringValue): Node {
@@ -219,7 +219,7 @@ object ExecutionGraphBuilder {
                 return node
             }
 
-            val obj = heap.dereference(ref)
+            val obj = heap.peek(ref)
 
             when (obj) {
                 is ConcreteObject -> {
