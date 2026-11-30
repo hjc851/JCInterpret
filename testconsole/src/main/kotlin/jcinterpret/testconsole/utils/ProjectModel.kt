@@ -1,5 +1,7 @@
 package jcinterpret.testconsole.utils
 
+import jcinterpret.pipeline.*
+
 import jcinterpret.testconsole.pipeline.GraphManifest
 import java.nio.file.Files
 import java.nio.file.Path

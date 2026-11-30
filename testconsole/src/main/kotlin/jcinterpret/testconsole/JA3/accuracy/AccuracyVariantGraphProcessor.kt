@@ -1,7 +1,7 @@
 package jcinterpret.testconsole.JA3.accuracy
 
 import jcinterpret.testconsole.pipeline.SingleGraphProcessor
-import jcinterpret.testconsole.utils.FileUtils
+import jcinterpret.pipeline.FileUtils
 import jcinterpret.testconsole.utils.Forker
 import java.nio.file.Files
 import java.nio.file.Paths

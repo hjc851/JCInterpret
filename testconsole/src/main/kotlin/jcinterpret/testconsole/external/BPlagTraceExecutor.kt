@@ -5,7 +5,7 @@ import com.fasterxml.jackson.module.kotlin.KotlinModule
 import jcinterpret.document.ConfigDocument
 import jcinterpret.testconsole.pipeline.TraceGenerator
 import jcinterpret.testconsole.thesischpt11.BPlagTraceExtractor
-import jcinterpret.testconsole.utils.FileUtils
+import jcinterpret.pipeline.FileUtils
 import jcinterpret.testconsole.utils.Forker
 import java.lang.Exception
 import java.nio.file.Files

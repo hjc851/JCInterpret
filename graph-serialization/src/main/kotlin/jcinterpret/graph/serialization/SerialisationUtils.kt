@@ -53,6 +53,6 @@ fun Element.addAttributes(attribs: Array<KeyValuePair>) {
 
 fun Element.serializableAttributes(): Array<KeyValuePair> {
     return this.attributeKeySet
-        .map { KeyValuePair(it, this.getAttribute<Serializable>(it)) }
+        .mapNotNull { key -> this.getAttribute<Serializable?>(key)?.let { KeyValuePair(key, it) } }
         .toTypedArray()
 }

@@ -1,5 +1,7 @@
 package jcinterpret.testconsole.utils
 
+import jcinterpret.pipeline.*
+
 fun Pair<Double, Double>.min(): Double {
     return minOf(first, second)
 }

@@ -10,6 +10,11 @@ import java.nio.file.Path
 object Parser {
     val fileEncoding = "UTF-8"
 
+    /**
+     * One call at a time, as JDT keeps caches of JDK class libraries that are not safe to fill from
+     * several threads. Doing so makes it, occasionally, unable to find even `java.lang.Object`.
+     */
+    @Synchronized
     fun parse(sources: List<Path>, libraries: List<Path>, sourceDirectories: List<Path>, jdk: Jdk = Jdk.running): List<CompilationUnit> {
         val parser = ASTParser.newParser(AST.JLS10)
         parser.setCompilerOptions(mutableMapOf(

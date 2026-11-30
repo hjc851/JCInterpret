@@ -170,7 +170,7 @@ object ExecutionGraphBuilder {
                     if (node == null) {
                         node = graph.addNode<Node>(nextId()).apply {
                             setAttribute(UICLASS, CLASS_VALUE)
-                            setAttribute(UILABEL, str.value)
+                            setAttribute(UILABEL, str.label())
 
                             setAttribute(STRING, str)
                             setAttribute(CONCRETE, true)
@@ -535,7 +535,7 @@ object ExecutionGraphBuilder {
 
             edgeBetween(value, self) {
                 setAttribute(UICLASS, CLASS_AGGREGATION)
-                setAttribute(UICLASS, record.field)
+                setAttribute(UILABEL, record.field)
                 setAttribute(EDGETYPE, EdgeType.AGGREGATION)
             }
         }

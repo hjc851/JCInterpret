@@ -1,5 +1,7 @@
 package jcinterpret.testconsole.utils
 
+import jcinterpret.pipeline.*
+
 import org.eclipse.jdt.core.dom.AST
 import org.eclipse.jdt.core.dom.ASTParser
 import org.eclipse.jdt.core.dom.CompilationUnit

@@ -139,7 +139,7 @@ class EntryPointVisitor(val advice: List<String>) : ASTVisitor() {
         if (binding.returnType.name != "void")
             return false
 
-        if (binding.declaringClass.superclass.qualifiedName != httpServlet)
+        if (binding.declaringClass.superclass?.qualifiedName != httpServlet)
             return false
 
         if (binding.parameterTypes.size != 2)
@@ -212,7 +212,7 @@ class EntryPointVisitor(val advice: List<String>) : ASTVisitor() {
 
     private val springRequest = "org.springframework.web.bind.annotation.RequestMapping"
 
-    private val annotations = listOf(jaxPath, jaxGet, jaxPost, jaxPost, jaxUpdate, jaxDelete, jaxWebService, jaxWebService, springRequest)
+    private val annotations = listOf(jaxPath, jaxGet, jaxPost, jaxPut, jaxUpdate, jaxDelete, jaxWebmethod, jaxWebService, springRequest)
 
     // Type or method has a @Path and is public
     private fun MethodDeclaration.isJaxEntryPoint(): Boolean {

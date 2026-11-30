@@ -4,8 +4,8 @@ import jcinterpret.core.trace.EntryPointExecutionTraces
 import jcinterpret.document.DocumentUtils
 import jcinterpret.graph.analysis.concern.toGraph
 import jcinterpret.graph.serialization.toSerializable
-import jcinterpret.testconsole.utils.ExecutionGraphCondenser
-import jcinterpret.testconsole.utils.TraceModelBuilder
+import jcinterpret.pipeline.ExecutionGraphCondenser
+import jcinterpret.pipeline.TraceModelBuilder
 import java.io.Serializable
 import java.nio.file.FileSystem
 import java.nio.file.Files

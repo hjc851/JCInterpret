@@ -1,5 +1,7 @@
 package jcinterpret.testconsole.utils
 
+import jcinterpret.pipeline.*
+
 import java.io.File
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit

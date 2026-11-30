@@ -2,6 +2,7 @@ package jcinterpret.graph.analysis.concern
 
 import jcinterpret.graph.analysis.taint.TaintedSubgraph
 import jcinterpret.graph.copyAttributesFrom
+import jcinterpret.graph.execution.NodeType
 import org.graphstream.graph.Edge
 import org.graphstream.graph.Graph
 import org.graphstream.graph.Node
@@ -88,7 +89,7 @@ object SecondaryConcernFinder {
     private fun extractOrphanedGraphs(graph: Graph): List<Graph> {
         val graphs = mutableListOf<Graph>()
 
-        val unvisitedNodes = graph.getNodeSet<Node>().map { it.id }.toMutableList()
+        val unvisitedNodes = graph.getNodeSet<Node>().mapTo(LinkedHashSet()) { it.id }
         //val visitedNodes = mutableSetOf<String>()
         val visitedEdges = mutableSetOf<String>()
 
@@ -96,7 +97,7 @@ object SecondaryConcernFinder {
             val workingGraph = MultiGraph("")
 
             val toSearch = mutableListOf<String>()
-            val nextId = unvisitedNodes[0]
+            val nextId = unvisitedNodes.first()
             toSearch.add(nextId)
 
             while (toSearch.isNotEmpty()) {
@@ -181,7 +182,7 @@ object SecondaryConcernFinder {
             }
         }
 
-        workingGraph.removeNode<Node>("ENTRY")
+        workingGraph.removeNode<Node>(NodeType.ENTRYPOINT.name)
 
         return workingGraph
     }
@@ -215,8 +216,8 @@ object SecondaryConcernFinder {
             }
         }
 
-        if (workingGraph.getNode<Node>("ENTRY") != null)
-            workingGraph.removeNode<Node>("ENTRY")
+        if (workingGraph.getNode<Node>(NodeType.ENTRYPOINT.name) != null)
+            workingGraph.removeNode<Node>(NodeType.ENTRYPOINT.name)
 
         return workingGraph
     }

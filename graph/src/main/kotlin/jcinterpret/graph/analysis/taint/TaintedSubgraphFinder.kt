@@ -16,10 +16,10 @@ object TaintedSubgraphFinder {
         for (input in inputs)
             taints.add(findTaint(input, graph))
 
-        val graph = makeGraph(taints, "${graph.id} - taint")
-        graph.copyAttributesFrom(graph)
+        val taintGraph = makeGraph(taints, "${graph.id} - taint")
+        taintGraph.copyAttributesFrom(graph)
 
-        return TaintedSubgraph(inputs, taints, graph)
+        return TaintedSubgraph(inputs, taints, taintGraph)
     }
 
     private fun findTaint(start: Node, graph: Graph): NodeTaint {
@@ -27,7 +27,7 @@ object TaintedSubgraphFinder {
         val toCheck = Stack<Node>()
         toCheck.add(start)
 
-        val transitions = mutableSetOf<Triple<Node, Edge, Node>>()
+        val transitions = LinkedHashMap<String, Triple<Node, Edge, Node>>()
         while (toCheck.isNotEmpty()) {
             val node = toCheck.pop()
 
@@ -39,7 +39,7 @@ object TaintedSubgraphFinder {
                     node.getLeavingEdgeSet<Edge>().forEach { edge ->
                         if (edge.isTransformation()) {
                             val opposite = edge.getOpposite<Node>(node)
-                            transitions.add(Triple(node, edge, opposite))
+                            transitions.putIfAbsent(edge.id, Triple(edge.getSourceNode(), edge, edge.getTargetNode()))
                             if (!checked.contains(opposite.id)) {
                                 toCheck.push(opposite)
                             }
@@ -47,7 +47,7 @@ object TaintedSubgraphFinder {
 
                         if (edge.isAggregation()) {
                             val opposite = edge.getOpposite<Node>(node)
-                            transitions.add(Triple(node, edge, opposite))
+                            transitions.putIfAbsent(edge.id, Triple(edge.getSourceNode(), edge, edge.getTargetNode()))
                             if (!checked.contains(opposite.id)) {
                                 toCheck.push(opposite)
                             }
@@ -55,7 +55,7 @@ object TaintedSubgraphFinder {
 
                         if (edge.isSupplies()) {
                             val opposite = edge.getOpposite<Node>(node)
-                            transitions.add(Triple(node, edge, opposite))
+                            transitions.putIfAbsent(edge.id, Triple(edge.getSourceNode(), edge, edge.getTargetNode()))
                             if (!checked.contains(opposite.id)) {
                                 toCheck.push(opposite)
                             }
@@ -63,7 +63,7 @@ object TaintedSubgraphFinder {
 
                         if (edge.isParameter()) {
                             val opposite = edge.getOpposite<Node>(node)
-                            transitions.add(Triple(node, edge, opposite))
+                            transitions.putIfAbsent(edge.id, Triple(edge.getSourceNode(), edge, edge.getTargetNode()))
 
                             if (!checked.contains(opposite.id)) {
                                 toCheck.push(opposite)
@@ -72,7 +72,7 @@ object TaintedSubgraphFinder {
 
                         if (edge.isScope()) {
                             val opposite = edge.getOpposite<Node>(node)
-                            transitions.add(Triple(node, edge, opposite))
+                            transitions.putIfAbsent(edge.id, Triple(edge.getSourceNode(), edge, edge.getTargetNode()))
 
                             if (!checked.contains(opposite.id)) {
                                 toCheck.push(opposite)
@@ -83,7 +83,7 @@ object TaintedSubgraphFinder {
                     node.getEnteringEdgeSet<Edge>().forEach { edge ->
                         if (edge.isAggregation()) {
                             val opposite = edge.getOpposite<Node>(node)
-                            transitions.add(Triple(node, edge, opposite))
+                            transitions.putIfAbsent(edge.id, Triple(edge.getSourceNode(), edge, edge.getTargetNode()))
 
                             if (!checked.contains(opposite.id)) {
                                 toCheck.push(opposite)
@@ -92,7 +92,7 @@ object TaintedSubgraphFinder {
 
                         if (edge.isScope()) {
                             val opposite = edge.getOpposite<Node>(node)
-                            transitions.add(Triple(node, edge, opposite))
+                            transitions.putIfAbsent(edge.id, Triple(edge.getSourceNode(), edge, edge.getTargetNode()))
                             if (!checked.contains(opposite.id)) {
                                 toCheck.push(opposite)
                             }
@@ -104,7 +104,7 @@ object TaintedSubgraphFinder {
                     node.getLeavingEdgeSet<Edge>().forEach { edge ->
                         if (edge.isTransformation()) {
                             val opposite = edge.getOpposite<Node>(node)
-                            transitions.add(Triple(node, edge, opposite))
+                            transitions.putIfAbsent(edge.id, Triple(edge.getSourceNode(), edge, edge.getTargetNode()))
                             if (!checked.contains(opposite.id)) {
                                 toCheck.push(opposite)
                             }
@@ -116,7 +116,7 @@ object TaintedSubgraphFinder {
                     node.getLeavingEdgeSet<Edge>().forEach { edge ->
                         if (edge.isSupplies()) {
                             val opposite = edge.getOpposite<Node>(node)
-                            transitions.add(Triple(node, edge, opposite))
+                            transitions.putIfAbsent(edge.id, Triple(edge.getSourceNode(), edge, edge.getTargetNode()))
                             if (!checked.contains(opposite.id)) {
                                 toCheck.push(opposite)
                             }
@@ -124,7 +124,7 @@ object TaintedSubgraphFinder {
 
                         if (edge.isScope()) {
                             val opposite = edge.getOpposite<Node>(node)
-                            transitions.add(Triple(node, edge, opposite))
+                            transitions.putIfAbsent(edge.id, Triple(edge.getSourceNode(), edge, edge.getTargetNode()))
                             if (!checked.contains(opposite.id)) {
                                 toCheck.push(opposite)
                             }
@@ -136,7 +136,7 @@ object TaintedSubgraphFinder {
             checked.add(node.id)
         }
 
-        return NodeTaint(start, transitions.toList())
+        return NodeTaint(start, transitions.values.toList())
     }
 
     private fun makeGraph(taints: List<NodeTaint>, id: String): Graph {

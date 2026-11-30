@@ -2,7 +2,7 @@ package jcinterpret.testconsole.plagiariser
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.KotlinModule
-import jcinterpret.testconsole.utils.FileUtils
+import jcinterpret.pipeline.FileUtils
 import java.lang.Exception
 import java.nio.file.Files
 import java.nio.file.Path

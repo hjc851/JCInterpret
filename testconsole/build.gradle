@@ -8,6 +8,7 @@ dependencies {
     implementation "org.jetbrains.kotlin:kotlin-stdlib"
 
     implementation project(':algorithms')
+    implementation project(':pipeline')
     implementation project(':core')
     implementation project(':documents')
     implementation project(':entry')

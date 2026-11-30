@@ -48,15 +48,23 @@ object ValueComparator {
                 val rhs = rcomp[i]
 
                 if (!ValueComparator.compare(lhs, rhs)) return false
-
-                return true
             }
+
+            return true
         }
 
         return false
     }
 
-    fun compare(lvalue: StackValue, rvalue: StackValue): Boolean {
+    fun compare(lvalue: StackValue, rvalue: StackValue): Boolean = compare(lvalue, rvalue, HashMap())
+
+    /** Two values by identity, as values share operands and comparing those each time would take exponentially long. */
+    private class Operands(val lhs: StackValue, val rhs: StackValue) {
+        override fun hashCode() = System.identityHashCode(lhs) * 31 + System.identityHashCode(rhs)
+        override fun equals(other: Any?) = other is Operands && lhs === other.lhs && rhs === other.rhs
+    }
+
+    private fun compare(lvalue: StackValue, rvalue: StackValue, known: MutableMap<Operands, Boolean>): Boolean {
 
         if (lvalue is StackNil && rvalue is StackNil) return true
 
@@ -64,8 +72,10 @@ object ValueComparator {
 
         if (lvalue is SymbolicValue && rvalue is SymbolicValue) return lvalue.type == rvalue.type
 
-        if (lvalue is ComputedValue && rvalue is ComputedValue)
-            return compare(lvalue, rvalue)
+        if (lvalue is ComputedValue && rvalue is ComputedValue) {
+            val key = Operands(lvalue, rvalue)
+            return known[key] ?: compareComputed(lvalue, rvalue, known).also { known[key] = it }
+        }
 
         if (lvalue is ConcreteValue<*> && rvalue is ConcreteValue<*>)
             return compare(lvalue, rvalue)
@@ -73,17 +83,17 @@ object ValueComparator {
         return false
     }
 
-    fun compare(lvalue: ComputedValue, rvalue: ComputedValue): Boolean {
+    private fun compareComputed(lvalue: ComputedValue, rvalue: ComputedValue, known: MutableMap<Operands, Boolean>): Boolean {
         if (lvalue is NotValue && rvalue is NotValue)
-            return compare(lvalue.value, rvalue.value)
+            return compare(lvalue.value, rvalue.value, known)
 
         if (lvalue is CastValue && rvalue is CastValue)
-            return compare(lvalue.value, rvalue.value)
+            return compare(lvalue.value, rvalue.value, known)
 
         if (lvalue is BinaryOperationValue && rvalue is BinaryOperationValue)
             return lvalue.operator == rvalue.operator &&
-                    (compare(lvalue.lhs, rvalue.lhs) && compare(lvalue.rhs, rvalue.rhs) ||
-                            compare(lvalue.lhs, rvalue.rhs) && compare(lvalue.rhs, rvalue.lhs))
+                    (compare(lvalue.lhs, rvalue.lhs, known) && compare(lvalue.rhs, rvalue.rhs, known) ||
+                            compare(lvalue.lhs, rvalue.rhs, known) && compare(lvalue.rhs, rvalue.lhs, known))
 
         return false
     }

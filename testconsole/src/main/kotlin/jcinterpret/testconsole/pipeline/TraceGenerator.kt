@@ -14,8 +14,8 @@ import jcinterpret.document.ConfigDocument
 import jcinterpret.document.DocumentUtils
 import jcinterpret.entry.EntryPointFinder
 import jcinterpret.parser.Parser
-import jcinterpret.testconsole.utils.FileUtils
-import jcinterpret.testconsole.utils.Project
+import jcinterpret.pipeline.FileUtils
+import jcinterpret.pipeline.Project
 import java.io.File
 import java.io.PrintStream
 import java.nio.file.Files

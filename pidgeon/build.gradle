@@ -21,6 +21,7 @@ dependencies {
     implementation "org.jetbrains.kotlin:kotlin-stdlib"
 
     implementation project(':algorithms')
+    implementation project(':pipeline')
     implementation project(':core')
     implementation project(':documents')
     implementation project(':entry')
@@ -43,4 +44,6 @@ dependencies {
     implementation 'org.graphstream:gs-ui:1.3'
 
     implementation 'com.opencsv:opencsv:5.4'
+
+    testImplementation project(':testkit')
 }

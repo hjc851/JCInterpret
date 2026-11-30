@@ -43,7 +43,7 @@ data class CastValue (val value: StackValue, override val type: StackType): Comp
 @JsonTypeInfo(use=JsonTypeInfo.Id.CLASS, include=JsonTypeInfo.As.PROPERTY, property="@class")
 data class BinaryOperationValue (val lhs: StackValue, val rhs: StackValue, override val type: StackType, val operator: BinaryOperator): ComputedValue() {
     override fun label(): String {
-        return "" + System.identityHashCode(this)  //"${lhs.label()} ${operator.op} ${rhs.label()}"
+        return "${operator.op} ${type.name}"
     }
 
     // Values are deeply nested and often looked up, so the hash is only computed once

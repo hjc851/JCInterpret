@@ -1,6 +1,6 @@
 package jcinterpret.testconsole.plagiariser
 
-import jcinterpret.testconsole.utils.FileUtils
+import jcinterpret.pipeline.FileUtils
 import java.nio.file.Files
 import java.nio.file.Paths
 import kotlin.streams.toList

@@ -3,7 +3,7 @@ package jcinterpret.testconsole.thesischpt11
 import jcinterpret.document.ConfigDocument
 import jcinterpret.testconsole.pipeline.TraceGenerator
 import jcinterpret.testconsole.plagiariser.mapper
-import jcinterpret.testconsole.utils.FileUtils
+import jcinterpret.pipeline.FileUtils
 import jcinterpret.testconsole.utils.Forker
 import java.nio.file.Files
 import java.nio.file.Path

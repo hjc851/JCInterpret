@@ -1,0 +1,142 @@
+package jcinterpret.pidgeon
+
+import jcinterpret.core.memory.stack.BinaryOperationValue
+import jcinterpret.core.memory.stack.BinaryOperator
+import jcinterpret.core.memory.stack.StackType
+import jcinterpret.core.memory.stack.StackValue
+import jcinterpret.core.memory.stack.SymbolicValue
+import jcinterpret.core.trace.EntryPointExecutionTraces
+import jcinterpret.document.DocumentUtils
+import jcinterpret.graph.serialization.GraphSerializationAdapter
+import jcinterpret.graph.serialization.KeyValuePair
+import jcinterpret.graph.serialization.NodeSerializationAdapter
+import jcinterpret.pidgeon.utils.GraphExport
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+import javax.tools.ToolProvider
+
+class PidgeonTest {
+    @TempDir lateinit var root: Path
+
+    private fun project(name: String, body: String, types: String = "") {
+        val directory = Files.createDirectories(root.resolve("sources/$name"))
+        Files.writeString(directory.resolve("Main.java"), "$types public class Main { static int r; public static void main(String[] a) { $body } }")
+    }
+
+    private fun run(options: String = ""): Summary {
+        val config = root.resolve("config.json")
+        Files.writeString(config, "{\"projectsRoot\": \"sources\", \"output\": \"traces\" $options}")
+        return Pidgeon.run(config)
+    }
+
+    private fun exists(path: String) = Files.exists(root.resolve(path))
+    private val main = "LMain;main([Ljava.lang.String;)V"
+
+    @Test
+    fun `traces and graphs are written`() {
+        project("one", "if (a.length > 2) r = 1; else System.out.println(a.length);")
+        val summary = run()
+
+        assertEquals(listOf("one"), summary.traced)
+        assertEquals(emptyList<Failure>(), summary.failures)
+
+        val traces = DocumentUtils.readObject(root.resolve("traces/one/$main.ser"), EntryPointExecutionTraces::class)
+        assertEquals(2, traces.executionTraces.size)
+        assertTrue(exists("graphs/one/$main/manifest.json"))
+
+        val manifest = DocumentUtils.jsonMapper.readTree(root.resolve("graphs/one/$main/manifest.json").toFile())
+        assertEquals(2, manifest["graphWeights"].sumOf { it.asInt() })
+        val graph = DocumentUtils.jsonMapper.readTree(root.resolve("graphs/one/$main/0-pidg.json").toFile())
+        assertTrue(graph["nodes"].size() > 0 && graph["edges"].size() > 0)
+    }
+
+    @Test
+    fun `a failing project does not affect the others`() {
+        project("good", "r = 1;")
+        project("unparsable", "r = ;")
+        project("unresolved", "new Missing();")
+        project("unsupported", "new Main().new N() { };", "").also {
+            Files.writeString(root.resolve("sources/unsupported/Main.java"), "public class Main { class N { } public static void main(String[] a) { new Main().new N() { }; } }")
+        }
+        Files.createDirectories(root.resolve("sources/empty"))
+
+        val summary = run()
+        assertEquals(listOf("good"), summary.traced)
+        assertEquals(setOf("unparsable", "unresolved", "unsupported", "empty"), summary.failures.map { it.project }.toSet())
+        assertTrue(summary.failures.single { it.project == "unsupported" }.reason.contains("not supported"))
+        assertTrue(exists("graphs/good/$main/0-pidg.json"))
+        assertFalse(exists("traces/unsupported"))
+    }
+
+    @Test
+    fun `one failing entry point does not affect the others`() {
+        project("p", "r = 1;", "class Other { class N { } public static void main(String[] a) { new Other().new N() { }; } }")
+        val summary = run()
+        assertEquals(listOf("p"), summary.traced)
+        assertEquals("LOther;main([Ljava/lang/String;)V", summary.failures.single().entryPoint)
+        assertTrue(exists("traces/p/$main.ser"))
+    }
+
+    @Test
+    fun `a failed project is tried again and a finished one is not`() {
+        project("p", "r = ;")
+        project("q", "r = 1;")
+        assertEquals(listOf("q"), run().traced)
+
+        project("p", "r = 1;")
+        assertEquals(listOf("p"), run().traced)
+        assertTrue(Files.list(root.resolve("traces")).use { files -> files.noneMatch { it.fileName.toString().startsWith(".") } })
+    }
+
+    @Test
+    fun `bytecode can be executed instead of source`() {
+        project("p", "Runnable k = () -> { r = a.length; }; k.run(); String s = \"a\" + a.length; System.out.println(s);")
+        val file = root.resolve("sources/p/Main.java").toString()
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null, "--release", "21", file))
+
+        val summary = run(", \"mode\": \"bytecode\"")
+        assertEquals(emptyList<Failure>(), summary.failures)
+        assertTrue(exists("graphs/p/$main/0-pidg.json"))
+    }
+
+    @Test
+    fun `libraries are used`() {
+        val library = Files.createDirectories(root.resolve("lib"))
+        val source = Files.writeString(library.resolve("Lib.java"), "public class Lib { public static int f(int x) { return x; } }")
+        ToolProvider.getSystemJavaCompiler().run(null, null, null, "--release", "8", "-Xlint:none", source.toString())
+        project("p", "r = Lib.f(a.length);")
+
+        assertEquals(listOf("p"), run(", \"globalLibraries\": [\"lib\"]").traced)
+    }
+
+    @Test
+    fun `configuration is checked`() {
+        project("p", "r = 1;")
+        for (options in listOf(", \"mode\": \"other\"", ", \"maxPaths\": 0", ", \"jdkHome\": \"missing\"", ", \"globalLibraries\": [\"missing.jar\"]"))
+            assertThrows(Exception::class.java, { run(options) }, options)
+    }
+
+    @Test
+    fun `deep values are exported in bounded space`() {
+        val deep = (1..60).fold<Int, StackValue>(SymbolicValue(1, StackType.INT)) { v, _ -> BinaryOperationValue(v, v, StackType.INT, BinaryOperator.ADD) }
+        val node = NodeSerializationAdapter("n", arrayOf(KeyValuePair("value", deep)))
+        val file = root.resolve("graph.json")
+        DocumentUtils.writeJson(file, GraphExport.limitDepth(GraphSerializationAdapter("g", arrayOf(node), emptyArray(), emptyArray())))
+        assertTrue(Files.size(file) < 200_000)
+    }
+
+    @Test
+    fun `projects can be run together in a new JVM`() {
+        for (i in 1..8) project("p$i", "java.util.List<String> l = new java.util.ArrayList<>(); r = l.size();")
+        val config = Files.writeString(root.resolve("config.json"), "{\"projectsRoot\": \"sources\", \"output\": \"traces\"}")
+        val java = Path.of(System.getProperty("java.home"), "bin", "java").toString()
+
+        val process = ProcessBuilder(java, "-cp", System.getProperty("java.class.path"), "jcinterpret.pidgeon.Pidgeon", config.toString())
+            .redirectErrorStream(true).start()
+        val output = process.inputStream.bufferedReader().readText()
+        assertEquals(0, process.waitFor(), output)
+    }
+}

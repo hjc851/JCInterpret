@@ -4,7 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.KotlinModule
 import jcinterpret.testconsole.plagiariser.BulkPlagiariser
 import jcinterpret.testconsole.plagiariser.ConfigDocument
-import jcinterpret.testconsole.utils.FileUtils
+import jcinterpret.pipeline.FileUtils
 import java.lang.Exception
 import java.lang.IllegalStateException
 import java.nio.file.Files

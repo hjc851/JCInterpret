@@ -1,5 +1,7 @@
 package jcinterpret.testconsole.utils
 
+import jcinterpret.pipeline.*
+
 object BestMatchFinder {
 
     data class NonexclusiveMatch<T> (

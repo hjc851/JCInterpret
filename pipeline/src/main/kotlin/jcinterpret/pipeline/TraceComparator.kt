@@ -1,4 +1,4 @@
-package jcinterpret.testconsole.utils
+package jcinterpret.pipeline
 
 //object TraceComparator {
 //    fun compare(ltraces: List<TraceModel>, rtraces: List<TraceModel>, logg: PrintWriter) {

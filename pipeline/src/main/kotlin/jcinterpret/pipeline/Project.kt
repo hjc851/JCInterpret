@@ -1,4 +1,4 @@
-package jcinterpret.testconsole.utils
+package jcinterpret.pipeline
 
 import jcinterpret.core.bytecode.BytecodeLibrary
 import jcinterpret.core.descriptors.DescriptorLibrary

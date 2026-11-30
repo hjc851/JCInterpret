@@ -2,293 +2,255 @@ package jcinterpret.pidgeon
 
 import jcinterpret.core.ExecutionConfig
 import jcinterpret.core.JavaConcolicInterpreterFactory
-import jcinterpret.core.TooManyContextsException
+import jcinterpret.core.JavaConcolicInterpreterFactory.ExecutionMode
 import jcinterpret.core.bytecode.BytecodeLibrary
-import jcinterpret.core.control.UnsupportedLanguageFeature
+import jcinterpret.core.bytecode.BytecodeLibraryFactory
 import jcinterpret.core.descriptors.DescriptorLibraryFactory
-import jcinterpret.core.descriptors.UnresolvableDescriptorException
 import jcinterpret.core.descriptors.qualifiedSignature
 import jcinterpret.core.source.SourceLibraryFactory
 import jcinterpret.core.trace.EntryPointExecutionTraces
+import jcinterpret.core.trace.TraceRecord
 import jcinterpret.document.ConfigDocument
 import jcinterpret.document.DocumentUtils
+import jcinterpret.entry.EntryPoint
 import jcinterpret.entry.EntryPointFinder
 import jcinterpret.graph.serialization.toSerializable
 import jcinterpret.parser.Jdk
 import jcinterpret.parser.Parser
-import jcinterpret.pidgeon.utils.FileUtils
+import jcinterpret.pidgeon.utils.GraphExport
 import jcinterpret.pidgeon.utils.GraphManifest
-import jcinterpret.pidgeon.utils.Project
-import jcinterpret.pidgeon.utils.TraceModelBuilder
-import jcinterpret.pidgeon.utils.condenser
+import jcinterpret.pipeline.ExecutionGraphCondenser
+import jcinterpret.pipeline.FileUtils
+import jcinterpret.pipeline.Project
+import jcinterpret.pipeline.TraceModelBuilder
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.nio.file.StandardCopyOption
 import java.time.Duration
 import java.time.Instant
-import java.util.Date
-import kotlin.collections.component1
-import kotlin.collections.component2
-import kotlin.collections.iterator
-import kotlin.collections.plus
-import kotlin.collections.toList
+import java.util.Collections
+import kotlin.system.exitProcess
+
+/** Something that could not be processed, leaving the rest to continue without it. */
+data class Failure(val project: String, val entryPoint: String?, val reason: String) {
+    override fun toString() = "$project${entryPoint?.let { " $it" } ?: ""}: $reason"
+}
+
+class Summary(val traced: List<String>, val failures: List<Failure>)
 
 object Pidgeon {
 
     @JvmStatic
     fun main(args: Array<String>) {
-
-        if (args.count() != 1)
-            error("One argument is expected listing the path to a valid config document.")
-
-        val docPath = Paths.get(args[0])
-
-        if (!Files.exists(docPath) || !Files.isRegularFile(docPath))
-            error("The passed argument is not a path to a file")
-
-        val traceRoot = generateTraces(docPath)
-        generateGraphs(traceRoot, traceRoot.parent.resolve("graphs"))
-    }
-
-    private fun generateTraces(docPath: Path): Path {
-
-        val start = Instant.now()
-
-        val document = DocumentUtils.readJson(docPath, ConfigDocument::class)
-        val config = ExecutionConfig(
-            loggingEnabled = document.loggingEnabled,
-            maxLoopExecutions = document.maxLoopExecutions,
-            maxRecursiveCalls = document.maxRecursiveCalls
-        )
-
-        val root = docPath.parent
-        val projectsRoot = root.resolve(document.projectsRoot)
-        val output = root.resolve(document.output)
-
-        if (!Files.exists(output))
-            Files.createDirectories(output)
-
-        if (!Files.exists(projectsRoot))
-            throw IllegalArgumentException("Unknown projects root $projectsRoot")
-
-        val jdk = document.jdkHome?.let { Jdk.of(root.resolve(it)) } ?: Jdk.running
-        val globalLibraries = document.globalLibraries.map { root.resolve(it) }
-        val projectLibraries = document.projectLibraries?.map { it.key to it.value.map { root.resolve(it) } }?.toMap()
-            ?: emptyMap()
-
-        val projectPaths = Files.list(projectsRoot)
-            .filter { Files.isDirectory(it) }
-            .toList()
-            .sorted()
-
-        val dir = output
-
-        //  Pre-Processing: Parse the projects
-        println("Starting ${Date()}")
-        println("Pre-Processing: Parsing the projects")
-        val projects = projectPaths.parallelStream()
-            .map { path ->
-                val id = path.fileName.toString()
-
-                val projDir = dir.resolve(id)
-                if (Files.exists(projDir))
-                    return@map null
-
-                val sources = FileUtils.listFiles(path, ".java")
-                val directories = FileUtils.listDirectories(path)
-                val eps = document.entryPoints?.get(id)?.toList() ?: emptyList()
-                val libraries = if (projectLibraries.containsKey(id)) {
-                    globalLibraries + projectLibraries[id]!!
-                } else {
-                    globalLibraries
-                }
-
-                val compilationUnits = Parser.parse(sources, libraries, directories, jdk)
-                val msg = compilationUnits.flatMap { it.messages.toList() }
-                    .filter { it.message.contains("Syntax error") || it.message.contains("cannot be resolved") }
-
-                if (msg.isNotEmpty()) {
-                    System.err.println("Ignoring $id")
-                    msg.forEach { println("\t${it.startPosition}:${it.length} ${it.message}") }
-                    return@map null
-                }
-
-                val descriptorLibrary = DescriptorLibraryFactory.build(compilationUnits, libraries, jdk)
-                val sourceLibrary = SourceLibraryFactory.build(compilationUnits)
-                val entries = EntryPointFinder.find(compilationUnits, eps)
-
-                return@map Project(
-                    id,
-                    path,
-                    compilationUnits,
-                    descriptorLibrary,
-                    sourceLibrary,
-                    BytecodeLibrary(emptyMap(), emptyMap(), emptyMap()),
-                    entries
-                )
-            }.toList()
-            .filterNotNull()
-
-        println("Executing ${projects.size} projects")
-
-        println("Generating Execution Traces")
-        projects
-            .parallelStream()
-            .forEach { project ->
-                try {
-                    val projDir = dir.resolve(project.id)
-                    if (Files.exists(projDir))
-                        return@forEach
-
-                    println("Executing ${project.id}")
-                    val result = project.entries.parallelStream()
-                        .map { entry ->
-                            val sig = entry.binding.qualifiedSignature()
-                            val interpreter = JavaConcolicInterpreterFactory.build(
-                                JavaConcolicInterpreterFactory.ExecutionMode.SOURCECODE,
-                                sig,
-                                project.descriptorLibrary,
-                                project.sourceLibrary,
-                                project.bytecodeLibrary, config
-                            )
-                            val traces = interpreter.execute()
-                            return@map entry to traces
-                        }.toList()
-                        .toMap()
-
-                    Files.createDirectory(projDir)
-
-                    val traceCount = result.values.sumOf { it.size }
-                    if (traceCount == 0) System.err.println("WARNING: NO TRACES FOR ${project.id}")
-
-                    for ((entry, traces) in result) {
-                        val msig = entry.binding.qualifiedSignature()
-                        val fout = projDir.resolve(msig.toString().replace("/", ".") + ".ser")
-                        Files.createFile(fout)
-
-                        val document = EntryPointExecutionTraces (
-                            msig,
-                            traces.toTypedArray()
-                        )
-
-                        DocumentUtils.writeObject(fout, document)
-                    }
-
-                } catch (e: UnsupportedLanguageFeature) {
-                    System.err.println("Removing ${project.id} due to: ${e.msg}")
-                } catch (e: TooManyContextsException) {
-                    System.err.println("Too many contexts in ${project.id}")
-                } catch (e: UnresolvableDescriptorException) {
-                    System.err.println("${project.id}: Cannot resolve descriptor for type ${e.sig}")
-                    e.printStackTrace()
-                }
-            }
-
-        val finish = Instant.now()
-        val elapsed = Duration.between(start, finish)
-
-        println("Finished trace generation in ${elapsed.seconds}s")
-
-        return output
-    }
-
-    private fun generateGraphs(root: Path, out: Path) {
-
-        val start = Instant.now()
-
-        //  List all the projects in the root directory
-        val projects = Files.list(root)
-            .filter { Files.isDirectory(it) && !Files.isHidden(it) }
-            .use { it.toList() }
-            .sortedBy { it.fileName.toString() }
-
-        //  Iterate through the projects and process one by one (parallel uses too much memory)
-        for (project in projects) {
-            processProject(project, out.resolve(project.fileName.toString()))
-
-            // Force clear the models from the heap
-//            System.gc()
+        val path = args.singleOrNull()?.let { Paths.get(it) }
+        if (path == null || !Files.isRegularFile(path)) {
+            System.err.println("One argument is expected, the path to a config document.")
+            exitProcess(2)
         }
 
-        val finish = Instant.now()
-        val elapsed = Duration.between(start, finish)
+        val summary = try {
+            run(path)
+        } catch (e: Exception) {
+            System.err.println("Cannot run $path: ${e.message}")
+            exitProcess(2)
+        }
 
-        println("Elapsed: ${elapsed.seconds}s")
-
-        println("Finished generating graphs")
+        println("Traced ${summary.traced.size} project(s), with ${summary.failures.size} failure(s)")
+        summary.failures.forEach { System.err.println("\t$it") }
+        exitProcess(if (summary.failures.isEmpty()) 0 else 1)
     }
 
-    fun processProject(project: Path, out: Path) {
-        val id = project.fileName.toString()
+    /** Generates the traces and graphs of each project that does not have them already. */
+    fun run(configPath: Path): Summary {
+        val path = configPath.toAbsolutePath()
+        val run = Run(DocumentUtils.readJson(path, ConfigDocument::class), path.parent)
 
-        //  The output directory will be ${root}/${id}
-        val pout = out
-        if (Files.notExists(pout)) Files.createDirectories(pout)
+        timed("Trace generation") { run.generateTraces() }
+        timed("Graph generation") { run.generateGraphs() }
+        return Summary(run.traced.sorted(), run.failures.toList())
+    }
 
-        //  List all of the execution traces for the project
-        println("Loading $id")
-        val entryPointTraceFiles = Files.list(project)
-            .filter { !Files.isDirectory(it) && !Files.isHidden(it) && it.fileName.toString().endsWith(".ser")}
-            .use { it.toList() }
+    private fun timed(name: String, action: () -> Unit) {
+        val start = Instant.now()
+        action()
+        println("$name took ${Duration.between(start, Instant.now()).seconds}s")
+    }
+}
 
-        if (entryPointTraceFiles.isEmpty()) return
+private class Run(private val document: ConfigDocument, private val root: Path) {
+    val traced: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    val failures: MutableList<Failure> = Collections.synchronizedList(mutableListOf())
 
-        for (entryPointFile in entryPointTraceFiles) {
-            //  Load the trace
-            val eptraces = DocumentUtils.readObject(entryPointFile, EntryPointExecutionTraces::class)
-            val epsig = eptraces.entryPoint.toString().replace("/", ".")
-                .replace("\"", ".")
+    private val config = ExecutionConfig(
+        loggingEnabled = document.loggingEnabled,
+        maxLoopExecutions = document.maxLoopExecutions,
+        maxRecursiveCalls = document.maxRecursiveCalls,
+        maxPaths = document.maxPaths
+    )
 
-            // No traces means no graph
-            if (eptraces.executionTraces.isEmpty()) continue
+    private val jdk = document.jdkHome?.let { Jdk.of(root.resolve(it)) } ?: Jdk.running
+    private val isBytecode = document.mode == "bytecode"
 
-            // This trace will be stored in ${root}/${id}/${ep}
-            val epout = pout.resolve(epsig)
-            if (Files.exists(epout)) continue
-            if (Files.notExists(epout)) Files.createDirectory(epout)
+    private val projectsRoot = root.resolve(document.projectsRoot)
+    private val traceRoot = root.resolve(document.output)
+    private val graphRoot = traceRoot.resolveSibling("graphs")
 
-            //  Build the entry point traces (i.e. construct the graphs + process)
-            println("\tBuilding trace models for $epsig (${eptraces.executionTraces.size} traces)")
-            val traceModels = (0 until eptraces.executionTraces.size).toList()
-                .parallelStream()
-                .map { index ->
-                    TraceModelBuilder.build(id, index, eptraces.executionTraces[index])
-                }
-                .use { it.toList() }
+    private val condenser = ExecutionGraphCondenser(0.9)
 
-            // Condense the traces by similarity
-            println("\t\tCondensing models")
-            val models = traceModels.let { condenser.condenseTraces(it) }
+    init {
+        require(Files.isDirectory(projectsRoot)) { "Unknown projects root $projectsRoot" }
+        for (library in document.globalLibraries) require(Files.exists(root.resolve(library))) { "Unknown library $library" }
+        Files.createDirectories(traceRoot)
+    }
 
-            //  Exit if we have no models
-            if (models.isEmpty()) continue
+    /** Runs [action], noting a failure of any kind other than running out of memory. */
+    private fun <T> attempt(project: String, entryPoint: String?, action: () -> T): T? = try {
+        action()
+    } catch (e: OutOfMemoryError) {
+        throw e
+    } catch (e: Throwable) {
+        val origin = e.stackTrace.firstOrNull()?.let { " at $it" } ?: ""
+        failures.add(Failure(project, entryPoint, "$e$origin"))
+        null
+    }
 
-            // Save the manifest of graph weightings
+    private fun directories(path: Path): List<Path> = Files.list(path).use { files ->
+        files.filter { Files.isDirectory(it) && !it.fileName.toString().startsWith(".") }.sorted().toList()
+    }
+
+    /** Fills a directory that only appears once it is complete, so that a failed run is not taken for a finished one. */
+    private fun writeDirectory(target: Path, write: (Path) -> Unit) {
+        Files.createDirectories(target.parent)
+        val partial = Files.createTempDirectory(target.parent, ".partial")
+        try {
+            write(partial)
+            Files.move(partial, target, StandardCopyOption.ATOMIC_MOVE)
+        } finally {
+            partial.toFile().deleteRecursively()
+        }
+    }
+
+    //
+    //  Traces
+    //
+
+    fun generateTraces() {
+        val pending = directories(projectsRoot).filter { Files.notExists(traceRoot.resolve(it.fileName.toString())) }
+        println("Generating traces of ${pending.size} project(s)")
+
+        pending.parallelStream().forEach { path ->
+            val id = path.fileName.toString()
+            attempt(id, null) { load(id, path)?.let { trace(it) } }
+        }
+    }
+
+    private fun load(id: String, path: Path): Project? {
+        val sources = FileUtils.listFiles(path, ".java")
+        val libraries = document.globalLibraries.map { root.resolve(it) } +
+            document.projectLibraries?.get(id).orEmpty().map { root.resolve(it) }
+
+        val units = Parser.parse(sources, libraries, FileUtils.listDirectories(path), jdk)
+        val errors = units.flatMap { it.messages.toList() }
+            .filter { it.message.contains("Syntax error") || it.message.contains("cannot be resolved") }
+
+        if (errors.isNotEmpty()) {
+            failures.add(Failure(id, null, "does not compile: ${errors.first().message}" + if (errors.size > 1) " and ${errors.size - 1} more" else ""))
+            return null
+        }
+
+        val bytecode = if (isBytecode) BytecodeLibraryFactory.build(path) else BytecodeLibrary(emptyMap(), emptyMap(), emptyMap())
+        return Project(
+            id,
+            path,
+            units,
+            DescriptorLibraryFactory.build(units, libraries, jdk, bytecode.takeIf { isBytecode }),
+            SourceLibraryFactory.build(units),
+            bytecode,
+            EntryPointFinder.find(units, document.entryPoints?.get(id)?.toList() ?: emptyList())
+        )
+    }
+
+    private fun trace(project: Project) {
+        println("Executing ${project.id}")
+        if (project.entries.isEmpty()) {
+            failures.add(Failure(project.id, null, "has no entry points"))
+            return
+        }
+
+        val results = project.entries.parallelStream()
+            .map { entry -> attempt(project.id, entry.binding.qualifiedSignature().toString()) { trace(project, entry) } }
+            .toList()
+            .filterNotNull()
+        if (results.isEmpty()) return
+
+        writeDirectory(traceRoot.resolve(project.id)) { directory ->
+            for (traces in results)
+                DocumentUtils.writeObject(directory.resolve(fileName(traces.entryPoint.toString()) + ".ser"), traces)
+        }
+        traced.add(project.id)
+    }
+
+    private fun trace(project: Project, entry: EntryPoint): EntryPointExecutionTraces {
+        val sig = entry.binding.qualifiedSignature()
+        val interpreter = JavaConcolicInterpreterFactory.build(
+            if (isBytecode) ExecutionMode.PROJECT_BYTECODE else ExecutionMode.SOURCECODE,
+            sig,
+            project.descriptorLibrary,
+            project.sourceLibrary,
+            project.bytecodeLibrary,
+            config
+        )
+
+        val traces = interpreter.execute()
+        if (interpreter.budgetExhausted) println("${project.id} $sig: has more paths than the ${config.maxPaths} explored")
+
+        val truncated = traces.count { trace -> trace.records.any { it is TraceRecord.Truncated } }
+        if (truncated > 0) println("${project.id} $sig: $truncated of ${traces.size} paths were cut short by a limit")
+
+        return EntryPointExecutionTraces(sig, traces.toTypedArray())
+    }
+
+    private fun fileName(signature: String) = signature.replace(Regex("[/\\\\:*?\"<>|]"), ".")
+
+    //
+    //  Graphs
+    //
+
+    // One at a time, as they take a lot of memory
+    fun generateGraphs() {
+        for (project in directories(traceRoot)) {
+            val id = project.fileName.toString()
+            val files = Files.list(project).use { files -> files.filter { it.toString().endsWith(".ser") }.sorted().toList() }
+
+            for (file in files) {
+                val entryPoint = file.fileName.toString().removeSuffix(".ser")
+                val target = graphRoot.resolve(id).resolve(entryPoint)
+                if (Files.notExists(target)) attempt(id, entryPoint) { generateGraphs(id, file, target) }
+            }
+        }
+    }
+
+    private fun generateGraphs(id: String, file: Path, target: Path) {
+        val recorded = DocumentUtils.readObject(file, EntryPointExecutionTraces::class)
+        if (recorded.executionTraces.isEmpty()) return
+
+        println("Building graphs of $id ${recorded.entryPoint} (${recorded.executionTraces.size} traces)")
+        val models = condenser.condense(recorded.executionTraces.size) {
+            TraceModelBuilder.build(id, it, recorded.executionTraces[it])
+        }
+        println("\tCondensed to ${models.size}")
+
+        writeDirectory(target) { directory ->
             DocumentUtils.writeJson(
-                epout.resolve("manifest.json"),
-                GraphManifest (
-                    id,
-                    eptraces.entryPoint.toString(),
-                    models.mapIndexed { index, model -> index.toString() to model.weight }.toMap()
-                )
+                directory.resolve("manifest.json"),
+                GraphManifest(id, recorded.entryPoint.toString(), models.mapIndexed { i, model -> i.toString() to model.weight }.toMap())
             )
 
-            // Write the traces to disk
-            println("\tWriting graphs & data")
-            (0 until models.size).toList()
-                .parallelStream()
-                .forEach { index ->
-                    println("\t\t${index+1} of ${models.size}")
-                    val weightedModel = models[index]
-                    val traceModel = weightedModel.model
-
-                    val executionGraph = traceModel.ex.graph
-                    val egadapter = executionGraph.toSerializable()
-
-                    DocumentUtils.writeJson(epout.resolve("$index-pidg.json"), egadapter)
-                }
-
-            println("\t\tFinished writing data")
+            models.indices.toList().parallelStream().forEach { i ->
+                val graph = GraphExport.limitDepth(models[i].model.ex.graph.toSerializable())
+                DocumentUtils.writeJson(directory.resolve("$i-pidg.json"), graph)
+            }
         }
     }
 }

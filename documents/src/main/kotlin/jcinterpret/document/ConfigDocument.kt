@@ -1,19 +1,37 @@
 package jcinterpret.document
 
 data class ConfigDocument (
-    val title: String,
+    val title: String = "",
+
+    /** Holds a directory for each project. Paths are relative to the configuration file. */
     val projectsRoot: String,
+
+    /** Where traces are written. Graphs are written to a `graphs` directory next to it. */
     val output: String,
 
-    val globalLibraries: List<String>,
-    val projectLibraries: Map<String, Array<String>>?,
+    val globalLibraries: List<String> = emptyList(),
+    val projectLibraries: Map<String, Array<String>>? = null,
 
-    val entryPoints: Map<String, Array<String>>?,
+    /** JDT keys of methods, by project, to use as entry points besides those that are found. */
+    val entryPoints: Map<String, Array<String>>? = null,
 
-    val loggingEnabled: Boolean,
-    val maxRecursiveCalls: Int,
-    val maxLoopExecutions: Int,
+    val loggingEnabled: Boolean = false,
+    val maxRecursiveCalls: Int = 5,
+    val maxLoopExecutions: Int = 10,
+
+    /** How many paths are explored from an entry point. */
+    val maxPaths: Int = 200,
 
     /** The JDK to resolve library classes against, or an `rt.jar`. Defaults to the running JDK. */
-    val jdkHome: String? = null
-)
+    val jdkHome: String? = null,
+
+    /** Whether to execute the `source` of projects, or the `bytecode` of class files found with it. */
+    val mode: String = "source"
+) {
+    init {
+        require(maxRecursiveCalls >= 0) { "maxRecursiveCalls must not be negative" }
+        require(maxLoopExecutions >= 0) { "maxLoopExecutions must not be negative" }
+        require(maxPaths > 0) { "maxPaths must be positive" }
+        require(mode == "source" || mode == "bytecode") { "mode must be source or bytecode, not $mode" }
+    }
+}

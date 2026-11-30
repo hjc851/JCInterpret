@@ -1,6 +1,6 @@
 package jcinterpret.comparison.iterative
 
-import jcinterpret.algorithm.optimalassignment.OptimalAssignmentAlgorithmFactory
+import jcinterpret.algorithm.optimalassignment.SparseAssignment
 import jcinterpret.core.memory.stack.Operator
 import jcinterpret.graph.execution.NodeAttributeKeys.METHODSIGNATURE
 import jcinterpret.graph.execution.NodeAttributeKeys.OPERATOR
@@ -14,6 +14,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
 import java.util.concurrent.ForkJoinPool
 import java.util.function.Supplier
+import kotlin.math.max
 
 object IterativeGraphComparator {
     fun compareAsync(lhs: Graph, rhs: Graph, pool: Executor = ForkJoinPool.commonPool()): CompletableFuture<Result> = CompletableFuture.supplyAsync(Supplier<Result> { compare(lhs, rhs) }, pool)
@@ -31,295 +32,134 @@ object IterativeGraphComparator {
         val rDisjoint: Double
     )
 
-    private class Comparator(val lhs: Graph, val rhs: Graph) {
-        private val lkeys = lhs.getNodeSet<Node>().toList()
-        private val rkeys = rhs.getNodeSet<Node>().toList()
+    private class Comparator(lhs: Graph, rhs: Graph) {
+        private val lnodes = lhs.getNodeSet<Node>().toList()
+        private val rnodes = rhs.getNodeSet<Node>().toList()
 
-        private val simMap = makeSimilarityMap()
-        val nodeMappings = mutableListOf<Pair<Node, Node>>()
+        private val lindex = lnodes.withIndex().associate { it.value.id to it.index }
+        private val rindex = rnodes.withIndex().associate { it.value.id to it.index }
+
+        private val lMapped = mutableSetOf<Int>()
+        private val rMapped = mutableSetOf<Int>()
+        private val nodeMappings = mutableListOf<Pair<Node, Node>>()
+        private var lastMapped = mutableListOf<Pair<Node, Node>>()
 
         fun compare(): Result {
+            // Start from operations, by how much of what surrounds them is alike
+            mapOperations()
+            spread()
 
-            //
-            //  Initial Mappings
-            //
+            // Pair up what is left without regard to its surroundings, and continue from there
+            mapRemaining()
+            spread()
 
-            for ((node, candidates) in makeInitialCandidates(lhs, rhs)) {
-                val nodeEdges = node.getEdgeSet<Edge>().toList()
+            val sim = (lMapped.size + rMapped.size) / (0.0 + lnodes.size + rnodes.size).coerceAtLeast(1.0)
 
-                cand@for (candidate in candidates) {
-                    val candidateEdges = candidate.getEdgeSet<Edge>().toList()
-                    val sims = Array(nodeEdges.count()) { DoubleArray(candidateEdges.count()) }
-
-                    if (nodeEdges.isEmpty() || candidateEdges.isEmpty()) {
-                        simMap[node]!![candidate] = 1.0
-                        continue@cand
-                    }
-
-                    nodeEdges.forEachIndexed { lindex, nedge ->
-                        val nopposite = nedge.getOpposite<Node>(node)
-
-                        candidateEdges.forEachIndexed { rindex, cedge ->
-                            val copposite = cedge.getOpposite<Node>(candidate)
-
-                            if (nedge.getSourceNode<Node>().id == node.id && cedge.getSourceNode<Node>().id == candidate.id ||
-                                nedge.getTargetNode<Node>().id == node.id && cedge.getTargetNode<Node>().id == candidate.id) {
-
-                                val edgeSim = ElementMatcher.match(nedge, cedge)
-                                val nodeSim = ElementMatcher.match(nopposite, copposite)
-
-                                val sim = Math.min(edgeSim * nodeSim, 1) // Bound the sim to 1
-                                sims[lindex][rindex] = 1.0-sim
-                            }
-                        }
-                    }
-
-                    val matches = try {
-                        OptimalAssignmentAlgorithmFactory.execute(sims)
-                    } catch (e: ArrayIndexOutOfBoundsException) {
-                        throw e
-                    }
-                    val matchedNodes = mutableListOf<Triple<Node, Node, Double>>()
-                    matches.forEachIndexed { lIndex, rIndex ->
-                        if (rIndex != -1) {
-                            val lhs = nodeEdges[lIndex].getOpposite<Node>(node)
-                            val rhs = candidateEdges[rIndex].getOpposite<Node>(candidate)
-                            val sim = 1.0 - sims[lIndex][rIndex]
-
-                            if (sim > 0) {
-                                matchedNodes.add(
-                                    Triple(lhs, rhs, sim)
-                                )
-                            }
-                        }
-                    }
-
-                    val similarity: Double = matches.size.toDouble().div(Math.max(nodeEdges.size, candidateEdges.size))
-                    simMap[node]!![candidate] = 1.0 - similarity
-                }
-            }
-
-            val lMapped = mutableSetOf<String>()
-            val rMapped = mutableSetOf<String>()
-
-            var lastMapped = mutableListOf<Pair<Node, Node>>()
-            val bestMatches = makeBestMatches()
-            bestMatches.forEach { (l, r, sim) ->
-                lMapped.add(l.id)
-                rMapped.add(r.id)
-                nodeMappings.add(l to r)
-                lastMapped.add(l to r)
-            }
-
-            //
-            //  Distance Out Mapping
-            //
-
-            fun doUpdateLoop() {
-                while (lastMapped.isNotEmpty()) {
-                    val pairs = lastMapped
-                    lastMapped = mutableListOf()
-
-                    val sims = mutableMapOf<Node, MutableMap<Node, Double>>()
-                    val lkeys = mutableSetOf<Node>()
-                    val rkeys = mutableSetOf<Node>()
-
-                    for ((lnode, rnode) in pairs) {
-                        val ledges = lnode.getEdgeSet<Edge>()
-                        val redges = rnode.getEdgeSet<Edge>()
-
-                        for (ledge in ledges) {
-                            val lop = ledge.getOpposite<Node>(lnode)
-                            if (lMapped.contains(lop.id)) continue
-                            lkeys.add(lop)
-
-                            for (redge in redges) {
-                                val rop = redge.getOpposite<Node>(rnode)
-                                if (rMapped.contains(rop.id)) continue
-                                rkeys.add(rop)
-
-                                if (ledge.getSourceNode<Node>().id == lnode.id && redge.getSourceNode<Node>().id == rnode.id ||
-                                    ledge.getTargetNode<Node>().id == lnode.id && redge.getTargetNode<Node>().id == rnode.id) {
-
-                                    val edgeSim = ElementMatcher.match(ledge, redge).toDouble()
-                                    val nodeSim = if (lMapped.contains(lop.id) && rMapped.contains(rop.id)) {
-                                        simMap[lop]!![rop]!!
-                                    } else if (lMapped.contains(lop.id) || rMapped.contains(rop.id)) {
-                                        0.0
-                                    } else {
-                                        Math.min(ElementMatcher.match(lop, rop), 1).toDouble()
-                                    }
-
-                                    val sim = Math.min(edgeSim * nodeSim, 1.0) // Bound the sim to 1
-                                    sims.getOrPut(lop) { mutableMapOf() }
-                                        .put(rop, 1.0 - sim)
-                                }
-                            }
-                        }
-                    }
-
-                    val bestMatches = makeBestMatches(lkeys.toList(), rkeys.toList(), sims)
-                    bestMatches.forEach { (l, r, sim) ->
-                        lMapped.add(l.id)
-                        rMapped.add(r.id)
-                        nodeMappings.add(l to r)
-                        lastMapped.add(l to r)
-                    }
-                }
-            }
-
-            doUpdateLoop()
-
-            val unmappedL = lkeys.filter { !lMapped.contains(it.id) }
-            val unmappedR = rkeys.filter { !rMapped.contains(it.id) }
-
-            if (unmappedL.isNotEmpty() && unmappedR.isNotEmpty()) {
-                val costs = Array(unmappedL.size) { DoubleArray(unmappedR.size) }
-
-
-                for (l in 0 until unmappedL.size) {
-                    val lhs = unmappedL[l]
-                    for (r in 0 until unmappedR.size) {
-                        val rhs = unmappedR[r]
-
-                        costs[l][r] = if (ElementMatcher.match(lhs, rhs) > 0) 0.0 else 1.0
-                    }
-                }
-
-                val bestMatches = OptimalAssignmentAlgorithmFactory.execute(unmappedL, unmappedR, costs, 0.7)
-                bestMatches.matches.forEach { (l, r, sim) ->
-                    lMapped.add(l.id)
-                    rMapped.add(r.id)
-                    nodeMappings.add(l to r)
-                    lastMapped.add(l to r)
-                }
-
-                doUpdateLoop()
-            }
-
-//            val lNodeCount = lhs.getNodeSet<Node>().count { it.degree > 0 }
-//            val rNodeCount = rhs.getNodeSet<Node>().count { it.degree > 0 }
-
-            val lNodeCount = lhs.getNodeSet<Node>().size
-            val rNodeCount = rhs.getNodeSet<Node>().size
-
-            val sim = (lMapped.size + rMapped.size) / (0.0 + lNodeCount + rNodeCount)
-
-            val lrSim = lMapped.size / (0.0 + lNodeCount)
-            val rlSim = rMapped.size / (0.0 + rNodeCount)
-
-            val lDisjoint = (lNodeCount - lMapped.size) / (0.0 + lNodeCount)
-            val rDisjoint = (rNodeCount - rMapped.size) / (0.0 + rNodeCount)
+            val lcount = lnodes.size.toDouble().coerceAtLeast(1.0)
+            val rcount = rnodes.size.toDouble().coerceAtLeast(1.0)
 
             return Result (
                 sim,
                 nodeMappings,
-                lrSim, rlSim,
-                lDisjoint, rDisjoint
+                lMapped.size / lcount, rMapped.size / rcount,
+                (lnodes.size - lMapped.size) / lcount, (rnodes.size - rMapped.size) / rcount
             )
         }
 
-        //
-        //  Helpers
-        //
+        private fun map(l: Int, r: Int) {
+            lMapped.add(l)
+            rMapped.add(r)
+            nodeMappings.add(lnodes[l] to rnodes[r])
+            lastMapped.add(lnodes[l] to rnodes[r])
+        }
 
-        private fun makeBestMatches(lkeys: List<Node>, rkeys: List<Node>, sims: Map<Node, Map<Node, Double>>): List<Triple<Node, Node, Double>> {
-            if (lkeys.isEmpty() || rkeys.isEmpty()) return emptyList()
+        private fun map(candidates: List<SparseAssignment.Candidate>) =
+            SparseAssignment.minimise(candidates).forEach { map(it.left, it.right) }
 
-            val simArr = Array(lkeys.size) { DoubleArray(rkeys.size) { 1.0 } }
-            lkeys.forEachIndexed { lindex, lnode ->
-                rkeys.forEachIndexed { rindex, rnode ->
-                    simArr[lindex][rindex] = sims.get(lnode)?.get(rnode) ?: 1.0
+        /** What an operation does, by which those that can correspond are found. */
+        private fun operationKey(node: Node): Any? = when {
+            node.isOperator() -> node.getAttribute<Operator>(OPERATOR)
+            node.isMethodCall() -> node.getAttribute<QualifiedMethodSignature>(METHODSIGNATURE).toString()
+            else -> null
+        }
+
+        private fun mapOperations() {
+            val others = rnodes.indices.filter { operationKey(rnodes[it]) != null }.groupBy { operationKey(rnodes[it]) }
+
+            map(lnodes.indices.flatMap { l ->
+                val key = operationKey(lnodes[l])
+                val edges = lnodes[l].getEdgeSet<Edge>().toList()
+
+                others[key].takeIf { key != null }.orEmpty().mapNotNull { r ->
+                    val similarity = similarity(lnodes[l], edges, rnodes[r])
+                    if (similarity > 0.0) SparseAssignment.Candidate(l, r, 1.0 - similarity) else null
                 }
+            })
+        }
+
+        /** The proportion of the edges of two nodes that lead, in the same direction, to nodes that match. */
+        private fun similarity(node: Node, edges: List<Edge>, candidate: Node): Double {
+            val others = candidate.getEdgeSet<Edge>().toList()
+            if (edges.isEmpty() && others.isEmpty()) return 1.0
+            if (edges.isEmpty() || others.isEmpty()) return 0.0
+
+            val neighbours = edges.map { edge ->
+                val opposite = edge.getOpposite<Node>(node)
+                others.indices.filter { i ->
+                    sameDirection(edge, node, others[i], candidate) &&
+                        ElementMatcher.match(edge, others[i]) * ElementMatcher.match(opposite, others[i].getOpposite(candidate)) > 0
+                }.toIntArray()
             }
 
-            val matches = OptimalAssignmentAlgorithmFactory.execute(simArr)
-            val matchedNodes = mutableListOf<Triple<Node, Node, Double>>()
-            matches.forEachIndexed { lIndex, rIndex ->
-                if (rIndex != -1) {
-                    val lhs = lkeys[lIndex]
-                    val rhs = rkeys[rIndex]
-                    val sim = 1.0 - simArr[lIndex][rIndex]
+            val matched = SparseAssignment.maximise(neighbours, others.size).count { it != -1 }
+            return matched.toDouble() / max(edges.size, others.size)
+        }
 
-                    if (sim > 0.0) {
-                        matchedNodes.add(
-                            Triple(lhs, rhs, sim)
-                        )
+        private fun sameDirection(ledge: Edge, lnode: Node, redge: Edge, rnode: Node) =
+            (ledge.getSourceNode<Node>().id == lnode.id) == (redge.getSourceNode<Node>().id == rnode.id)
+
+        /** Maps the neighbours of mapped nodes to each other, until there are none. */
+        private fun spread() {
+            while (lastMapped.isNotEmpty()) {
+                val pairs = lastMapped
+                lastMapped = mutableListOf()
+
+                val found = LinkedHashSet<Pair<Int, Int>>()
+                for ((lnode, rnode) in pairs) {
+                    // Of neighbours that were reached through a different edge, none can be mapped
+                    val ledges = lnode.getEdgeSet<Edge>().filter { lindex.getValue(it.getOpposite<Node>(lnode).id) !in lMapped }
+                    if (ledges.isEmpty()) continue
+                    val redges = rnode.getEdgeSet<Edge>().filter { rindex.getValue(it.getOpposite<Node>(rnode).id) !in rMapped }
+
+                    for (ledge in ledges) for (redge in redges) {
+                        if (!sameDirection(ledge, lnode, redge, rnode) || ElementMatcher.match(ledge, redge) == 0) continue
+
+                        val lop = ledge.getOpposite<Node>(lnode)
+                        val rop = redge.getOpposite<Node>(rnode)
+                        if (ElementMatcher.match(lop, rop) > 0) found.add(lindex.getValue(lop.id) to rindex.getValue(rop.id))
                     }
                 }
+                mapMost(found.groupBy({ it.first }, { it.second }))
             }
-
-            return matchedNodes
         }
 
-        private fun makeBestMatches(): List<Triple<Node, Node, Double>> {
-            val simArr = Array(lhs.nodeCount) { DoubleArray(rhs.nodeCount) { 1.0 } }
-            lkeys.forEachIndexed { lindex, lnode ->
-                rkeys.forEachIndexed { rindex, rnode ->
-                    simArr[lindex][rindex] = simMap[lnode]!![rnode]!!
-                }
-            }
-
-            val matches = OptimalAssignmentAlgorithmFactory.execute(simArr)
-            val matchedNodes = mutableListOf<Triple<Node, Node, Double>>()
-            matches.forEachIndexed { lIndex, rIndex ->
-                if (rIndex != -1) {
-                    val lhs = lkeys[lIndex]
-                    val rhs = rkeys[rIndex]
-                    val sim = 1.0 - simArr[lIndex][rIndex]
-
-                    if (sim > 0.0) {
-                        matchedNodes.add(
-                            Triple(lhs, rhs, sim)
-                        )
-                    }
-                }
-            }
-
-            return matchedNodes
+        private fun mapRemaining() {
+            val remaining = rnodes.indices.filter { it !in rMapped }
+            mapMost(lnodes.indices.filter { it !in lMapped }.associateWith { l ->
+                remaining.filter { ElementMatcher.match(lnodes[l], rnodes[it]) > 0 }
+            })
         }
 
-        private fun makeSimilarityMap(): MutableMap<Node, MutableMap<Node, Double>> {
-            val simMap = mutableMapOf<Node, MutableMap<Node, Double>>()
-            for (lnode in lhs.getNodeSet<Node>())
-                for (rnode in rhs.getNodeSet<Node>())
-                    simMap.getOrPut(lnode) { mutableMapOf() }
-                        .put(rnode, 1.0)
-            return simMap
-        }
+        /** Maps as many nodes as possible, given what each can be mapped to. */
+        private fun mapMost(candidates: Map<Int, List<Int>>) {
+            val lefts = candidates.keys.toList()
+            val rights = candidates.values.flatten().distinct()
+            val position = rights.withIndex().associate { it.value to it.index }
+            val neighbours = lefts.map { l -> candidates.getValue(l).map { position.getValue(it) }.toIntArray() }
 
-        private fun makeInitialCandidates(lhs: Graph, rhs: Graph): Map<Node, List<Node>> {
-            val loperations = lhs.getNodeSet<Node>().filter { it.isOperator() || it.isMethodCall() }
-            val roperations = rhs.getNodeSet<Node>().filter { it.isOperator() || it.isMethodCall() }
-
-            val lgroups = loperations.groupBy {
-                when {
-                    it.isOperator() -> it.getAttribute<Operator>(OPERATOR)
-                    it.isMethodCall() -> it.getAttribute<QualifiedMethodSignature>(METHODSIGNATURE).toString()
-                    else -> TODO()
-                }
+            SparseAssignment.maximise(neighbours, rights.size).forEachIndexed { l, r ->
+                if (r != -1) map(lefts[l], rights[r])
             }
-
-            val rgroups = roperations.groupBy {
-                when {
-                    it.isOperator() -> it.getAttribute<Operator>(OPERATOR)
-                    it.isMethodCall() -> it.getAttribute<QualifiedMethodSignature>(METHODSIGNATURE).toString()
-                    else -> TODO()
-                }
-            }
-
-            val candidateMap = lgroups.keys.mapNotNull {
-                if (rgroups.containsKey(it)) {
-                    val lnodes = lgroups[it]!!
-                    val rnodes = rgroups[it]!!
-
-                    return@mapNotNull lnodes.map { it to rnodes }
-                }
-
-                return@mapNotNull null
-            }.flatten().toMap()
-
-            return candidateMap
         }
     }
 }
