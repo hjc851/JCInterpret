@@ -90,7 +90,7 @@ class ExecutionContext (
         }
 
         if (config.loggingEnabled) println("TERMINATE")
-        return ExecutionTrace(records.seal(), heapArea)
+        return ExecutionTrace(records.seal(), heapArea.seal())
     }
 
     /** Leaves frames until one of them handles the exception. */

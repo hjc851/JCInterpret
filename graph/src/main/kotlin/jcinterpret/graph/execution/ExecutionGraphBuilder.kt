@@ -5,678 +5,206 @@ import jcinterpret.core.memory.heap.*
 import jcinterpret.core.memory.stack.*
 import jcinterpret.core.trace.ExecutionTrace
 import jcinterpret.core.trace.TraceRecord
-import jcinterpret.graph.execution.NodeAttributeKeys.CASTTYPE
-import jcinterpret.graph.execution.NodeAttributeKeys.CLASS_AGGREGATION
-import jcinterpret.graph.execution.NodeAttributeKeys.CLASS_ENTRYPOINT
-import jcinterpret.graph.execution.NodeAttributeKeys.CLASS_METHODCALL
-import jcinterpret.graph.execution.NodeAttributeKeys.CLASS_OBJECT
-import jcinterpret.graph.execution.NodeAttributeKeys.CLASS_OPERATOR
-import jcinterpret.graph.execution.NodeAttributeKeys.CLASS_PARAMETER
-import jcinterpret.graph.execution.NodeAttributeKeys.CLASS_SCOPE
-import jcinterpret.graph.execution.NodeAttributeKeys.CLASS_SUPPLIES
-import jcinterpret.graph.execution.NodeAttributeKeys.CLASS_TRANSFORMATION
-import jcinterpret.graph.execution.NodeAttributeKeys.CLASS_VALUE
-import jcinterpret.graph.execution.NodeAttributeKeys.CONCRETE
-import jcinterpret.graph.execution.NodeAttributeKeys.EDGETYPE
-import jcinterpret.graph.execution.NodeAttributeKeys.ENTRYPARAMETER
-import jcinterpret.graph.execution.NodeAttributeKeys.ENTRYPOINT
-import jcinterpret.graph.execution.NodeAttributeKeys.LITERAL
-import jcinterpret.graph.execution.NodeAttributeKeys.METHODSIGNATURE
-import jcinterpret.graph.execution.NodeAttributeKeys.NODETYPE
-import jcinterpret.graph.execution.NodeAttributeKeys.OPERATOR
-import jcinterpret.graph.execution.NodeAttributeKeys.REPRESENTING
-import jcinterpret.graph.execution.NodeAttributeKeys.STATIC
-import jcinterpret.graph.execution.NodeAttributeKeys.STATICFIELD
-import jcinterpret.graph.execution.NodeAttributeKeys.STRING
-import jcinterpret.graph.execution.NodeAttributeKeys.SYMBOLIC
-import jcinterpret.graph.execution.NodeAttributeKeys.SYNTHETIC
-import jcinterpret.graph.execution.NodeAttributeKeys.TYPE
-import jcinterpret.graph.execution.NodeAttributeKeys.UICLASS
-import jcinterpret.graph.execution.NodeAttributeKeys.UILABEL
-import jcinterpret.graph.execution.NodeAttributeKeys.VALUE
 import jcinterpret.signature.QualifiedMethodSignature
-import org.graphstream.graph.Edge
-import org.graphstream.graph.Node
-import org.graphstream.graph.implementations.MultiGraph
 import java.util.*
 import kotlin.collections.HashMap
 
 object ExecutionGraphBuilder {
     fun build(title: String, trace: ExecutionTrace): ExecutionGraph {
         val visitor = Visitor(title, trace.heapArea)
-        for (record in trace.records)
-            record.accept(visitor, Unit)
-        val ex = ExecutionGraph(visitor.graph, trace.heapArea, trace.records.filterIsInstance<TraceRecord.Assertion>())
-        return ex
+        for (record in trace.records) record.accept(visitor, Unit)
+        return ExecutionGraph(visitor.graph, trace.heapArea, trace.records.filterIsInstance<TraceRecord.Assertion>())
     }
-    
-    internal class Visitor(title: String, val heap: HeapArea): TraceRecord.Visitor<Unit>() {
 
-        val graph = MultiGraph(title)
+    internal class Visitor(title: String, private val heap: HeapArea): TraceRecord.Visitor<Unit>() {
+        val graph = GraphData(title)
 
         //
-        //  Construction
+        //  Nodes
         //
 
-        private var idCounter = 0
-        private fun nextId(): String {
-            return idCounter++.toString()
+        // Values are told apart by identity, so that equal ones computed separately are separate
+        private val values = IdentityHashMap<Any, Int>()
+        private val texts = HashMap<String, Int>()
+        private val symbols = HashMap<Int, Int>()
+        private val objects = HashMap<Int, Int>()
+        private var nil = -1
+        private var entry = -1
+
+        private fun nodeFor(value: StackValue): Int = when (value) {
+            is ConcreteValue<*> -> values.getOrPut(value) { graph.add(null, NodeType.VALUE, value) { literal = true; concrete = true } }
+            is SymbolicValue -> symbols.getOrPut(value.symbol) { graph.add("#${value.symbol}", NodeType.VALUE, value) { symbolic = true } }
+            is ReferenceValue -> nodeFor(value)
+            is ComputedValue -> values.getOrPut(value) { graph.add(null, NodeType.VALUE, value) }
+            else -> throw IllegalArgumentException("Unknown StackValue ${value.javaClass}")
         }
 
-        private val stackValueIdentityCache = IdentityHashMap<ConcreteValue<*>, Node>()
-        private val stackValueEqualityCache = IdentityHashMap<ComputedValue, Node>()
-
-        private fun nodeFor(value: StackValue): Node {
-            when (value) {
-                is ConcreteValue<*> -> {
-                    var node = stackValueIdentityCache[value]
-                    if (node == null) {
-                        node = graph.addNode(nextId())!!
-                        stackValueIdentityCache[value] = node
-
-                        node.apply {
-                            setAttribute(UICLASS, CLASS_VALUE)
-                            setAttribute(UILABEL, value.label())
-
-                            setAttribute(VALUE, value)
-                            setAttribute(LITERAL, true)
-                            setAttribute(CONCRETE, true)
-                            setAttribute(NODETYPE, NodeType.VALUE)
-                        }
-                    }
-                    return node
-                }
-
-                is SymbolicValue -> {
-                    val id = "#${value.symbol}"
-                    var node = graph.getNode<Node>(id)
-                    if (node == null) {
-                        node = graph.addNode<Node>(id).apply {
-                            setAttribute(UICLASS, CLASS_VALUE)
-                            setAttribute(UILABEL, value.label())
-
-                            setAttribute(VALUE, value)
-                            setAttribute(SYMBOLIC, true)
-                            setAttribute(NODETYPE, NodeType.VALUE)
-                        }
-                    }
-                    return node
-                }
-
-                is ReferenceValue -> return nodeFor(value)
-
-                is ComputedValue -> {
-                    var node = stackValueEqualityCache[value]
-                    if (node == null) {
-                        node = graph.addNode(nextId())!!
-                        stackValueEqualityCache[value] = node
-
-                        node.apply {
-                            setAttribute(UICLASS, CLASS_VALUE)
-                            setAttribute(UILABEL, value.label())
-
-                            setAttribute(VALUE, value)
-                            setAttribute(NODETYPE, NodeType.VALUE)
-                        }
-                    }
-                    return node
-                }
-
-                else -> throw IllegalArgumentException("Unknown StackValue ${value.javaClass}")
-            }
+        private fun nodeFor(text: StringValue): Int = when (text) {
+            is ConcreteStringValue -> texts.getOrPut(text.value) { graph.add(null, NodeType.VALUE, text) { literal = true; concrete = true } }
+            is SymbolicStringValue -> symbols.getOrPut(text.value) { graph.add("#${text.value}", NodeType.VALUE, text) { symbolic = true } }
+            // Text of a value is not the value itself, which may have a node as well
+            is StackValueStringValue -> stringified.getOrPut(text.value) { graph.add(null, NodeType.VALUE, text) { concrete = true } }
+            is CompositeStringValue -> values.getOrPut(text) { graph.add(null, NodeType.VALUE, text) { concrete = true } }
+            else -> throw IllegalArgumentException("Unknown StringValue ${text.javaClass}")
         }
 
-        private val stringValueCache = HashMap<String, Node>()
-        private val equalityStringValueCache = IdentityHashMap<CompositeStringValue, Node>()
-        private val stackValueStringValueCache = IdentityHashMap<StackValue, Node>()
+        private val stringified = IdentityHashMap<StackValue, Int>()
 
-        private fun nodeFor(str: StringValue): Node {
-            when (str) {
-                is ConcreteStringValue -> {
-                    var node = stringValueCache[str.value]
-                    if (node == null) {
-                        node = graph.addNode<Node>(nextId()).apply {
-                            setAttribute(UICLASS, CLASS_VALUE)
-                            setAttribute(UILABEL, str.label())
-
-                            setAttribute(STRING, str)
-                            setAttribute(LITERAL, true)
-                            setAttribute(CONCRETE, true)
-                            setAttribute(NODETYPE, NodeType.VALUE)
-                        }!!
-                        stringValueCache[str.value] = node
-                    }
-                    return node
-                }
-
-                is SymbolicStringValue -> {
-                    val id = "#${str.value}"
-                    var node = graph.getNode<Node>(id)
-                    if (node == null) {
-                        node = graph.addNode<Node>(id).apply {
-                            setAttribute(UICLASS, CLASS_VALUE)
-                            setAttribute(UILABEL, str.label())
-
-                            setAttribute(STRING, str)
-                            setAttribute(SYMBOLIC, true)
-                            setAttribute(NODETYPE, NodeType.VALUE)
-                        }
-                    }
-                    return node
-                }
-
-                is StackValueStringValue -> {
-                    var node = stackValueStringValueCache[str.value]
-                    if (node == null) {
-                        node = graph.addNode<Node>(nextId()).apply {
-                            setAttribute(UICLASS, CLASS_VALUE)
-                            setAttribute(UILABEL, str.label())
-
-                            setAttribute(STRING, str)
-                            setAttribute(CONCRETE, true)
-                            setAttribute(NODETYPE, NodeType.VALUE)
-                        }!!
-                        stackValueStringValueCache[str.value] = node
-                    }
-                    return node
-                }
-
-                is CompositeStringValue -> {
-                    var node = equalityStringValueCache[str]
-                    if (node == null) {
-                        node = graph.addNode<Node>(nextId()).apply {
-                            setAttribute(UICLASS, CLASS_VALUE)
-                            setAttribute(UILABEL, str.label())
-
-                            setAttribute(STRING, str)
-                            setAttribute(CONCRETE, true)
-                            setAttribute(NODETYPE, NodeType.VALUE)
-                        }!!
-                        equalityStringValueCache[str] = node
-                    }
-                    return node
-                }
-
-                else -> throw IllegalArgumentException("Unknown StringValue ${str.javaClass}")
-            }
-        }
-
-        private fun nodeFor(ref: ReferenceValue): Node {
-            if (ref.id == 0 || ref is StackNil || ref == StackNil) {
-                var node = graph.getNode<Node>("null")
-                if (node == null) {
-                    node = graph.addNode<Node>("null")
-
-                    node.apply {
-                        setAttribute(UICLASS, CLASS_VALUE)
-                        setAttribute(UILABEL, "null")
-
-                        setAttribute(CONCRETE, true)
-                        setAttribute(NODETYPE, NodeType.VALUE)
-
-                    }
-                }
-                return node
+        private fun nodeFor(ref: ReferenceValue): Int {
+            if (ref.id == 0) {
+                if (nil == -1) nil = graph.add("null", NodeType.VALUE, null) { concrete = true }
+                return nil
             }
 
-            val obj = heap.peek(ref)
-
-            when (obj) {
-                is ConcreteObject -> {
-                    val id = "${ref.id}@"
-                    var node = graph.getNode<Node>(id)
-                    if (node == null) {
-                        node = graph.addNode<Node>(id)
-                        val label = "$id${obj.type}"
-                        node.apply {
-                            setAttribute(UICLASS, CLASS_OBJECT)
-                            setAttribute(UILABEL, label)
-
-                            setAttribute(TYPE, obj.type)
-                            setAttribute(CONCRETE, true)
-                            setAttribute(NODETYPE, NodeType.OBJECT)
-                        }
-                    }
-                    return node
-                }
-
-                is SymbolicObject -> {
-                    val id = "${ref.id}@"
-                    var node = graph.getNode<Node>(id)
-                    if (node == null) {
-                        node = graph.addNode<Node>(id)
-                        val label = "$id${obj.type}"
-                        node.apply {
-                            setAttribute(UICLASS, CLASS_OBJECT)
-                            setAttribute(UILABEL, label)
-
-                            setAttribute(TYPE, obj.type)
-                            setAttribute(SYMBOLIC, true)
-                            setAttribute(NODETYPE, NodeType.OBJECT)
-                        }
-                    }
-                    return node
-                }
-
-                is SymbolicArray -> {
-                    val id = "${ref.id}@"
-                    var node = graph.getNode<Node>(id)
-                    if (node == null) {
-                        node = graph.addNode<Node>(id)
-                        val label = "$id${obj.type}"
-                        node.apply {
-                            setAttribute(UICLASS, CLASS_OBJECT)
-                            setAttribute(UILABEL, label)
-
-                            setAttribute(TYPE, obj.type)
-                            setAttribute(SYMBOLIC, true)
-                            setAttribute(NODETYPE, NodeType.OBJECT)
-                        }
-
-                        val sizeNode = nodeFor(obj.length())
-
-                        edgeBetween(sizeNode, node) {
-                            setAttribute(UICLASS, CLASS_SCOPE)
-                            setAttribute(UILABEL, "length")
-
-                            setAttribute(EDGETYPE, EdgeType.AGGREGATION)
-                        }
-                    }
-                    return node
-                }
-
-                is BoxedStringObject -> return nodeFor(obj.value)
-
+            return when (val obj = heap.peek(ref)) {
+                is BoxedStringObject -> nodeFor(obj.value)
                 is BoxedStackValueObject -> {
-                    if (obj.value is ReferenceValue)
-                        throw IllegalStateException()
-
-                    return nodeFor(obj.value)
+                    check(obj.value !is ReferenceValue)
+                    nodeFor(obj.value)
                 }
-
-                is ClassObject -> {
-                    val id = "${ref.id}@"
-                    var node = graph.getNode<Node>(id)
-                    if (node == null) {
-                        node = graph.addNode<Node>(id)
-                        val label = "$id${obj.type}"
-                        node.apply {
-                            setAttribute(UICLASS, CLASS_OBJECT)
-                            setAttribute(UILABEL, label)
-
-                            setAttribute(TYPE, obj.type)
-                            setAttribute(REPRESENTING, obj.value)
-                            setAttribute(CONCRETE, true)
-                            setAttribute(NODETYPE, NodeType.OBJECT)
-                        }
+                is ObjectType -> objects[ref.id] ?: run {
+                    val node = graph.add("${ref.id}@", NodeType.OBJECT, obj.type) {
+                        if (obj is ConcreteObject || obj is ClassObject) concrete = true else symbolic = true
+                        representing = (obj as? ClassObject)?.value
                     }
-                    return node
+                    objects[ref.id] = node
+                    if (obj is SymbolicArray) graph.connect(nodeFor(obj.length()), node, EdgeType.AGGREGATION, GraphData.LENGTH)
+                    node
                 }
-
                 else -> throw IllegalArgumentException("Unknown HeapValue ${obj.javaClass}")
             }
         }
 
-        private fun nodeFor(sig: QualifiedMethodSignature): Node {
-            val node = graph.addNode<Node>(nextId())
+        private fun nodeFor(sig: QualifiedMethodSignature) = graph.add(null, NodeType.METHODCALL, sig)
+        private fun operator(op: Operator) = graph.add(null, NodeType.OPERATOR, op)
 
-            node.setAttribute(UICLASS, CLASS_METHODCALL)
-            node.setAttribute(UILABEL, sig.methodSignature)
-            node.setAttribute(NODETYPE, NodeType.METHODCALL)
-            node.setAttribute(METHODSIGNATURE, sig)
-
-            return node
-        }
-
-        private fun nodeFor(op: BinaryOperator): Node {
-            val node = graph.addNode<Node>(nextId()).apply {
-                setAttribute(UICLASS, CLASS_OPERATOR)
-                setAttribute(UILABEL, op.op)
-
-                setAttribute(NODETYPE, NodeType.OPERATOR)
-                setAttribute(OPERATOR, op)
-            }
-            return node
-        }
-
-        private fun notNode(): Node {
-            val node = graph.addNode<Node>(nextId()).apply {
-                setAttribute(UICLASS, CLASS_OPERATOR)
-                setAttribute(UILABEL, "!")
-
-                setAttribute(NODETYPE, NodeType.OPERATOR)
-                setAttribute(OPERATOR, NotOperator)
-            }
-            return node
-        }
-
-        private fun concatNode(): Node {
-            val node = graph.addNode<Node>(nextId()).apply {
-                setAttribute(UICLASS, CLASS_OPERATOR)
-                setAttribute(UILABEL, "CONCAT")
-
-                setAttribute(NODETYPE, NodeType.OPERATOR)
-                setAttribute(OPERATOR, ConcatOperator)
-            }
-            return node
-        }
-
-        fun stringifyNode(): Node {
-            val node = graph.addNode<Node>(nextId()).apply {
-                setAttribute(UICLASS, CLASS_OPERATOR)
-                setAttribute(UILABEL, "toString")
-
-                setAttribute(NODETYPE, NodeType.OPERATOR)
-                setAttribute(OPERATOR, StringifyOperator)
-            }
-            return node
-        }
-
-        fun castNode(type: StackType): Node {
-            val node = graph.addNode<Node>(nextId()).apply {
-                setAttribute(UICLASS, CLASS_OPERATOR)
-                setAttribute(UILABEL, "(${type.name})")
-
-                setAttribute(NODETYPE, NodeType.OPERATOR)
-                setAttribute(OPERATOR, CastOperator)
-                setAttribute(CASTTYPE, type)
-            }
-            return node
-        }
-
-        private fun edgeBetween(start: Node, finish: Node, handle: (Edge.() -> Unit)? = null) {
-            val edge = graph.addEdge<Edge>(nextId(), start, finish, true)
-            handle?.invoke(edge)
-        }
+        private fun transformation(from: Int, to: Int) = graph.connect(from, to, EdgeType.TRANSFORMATION)
 
         //
-        //  Visitors
+        //  Entry
         //
 
         override fun visit(record: TraceRecord.EntryMethod, arg: Unit) {
-            val node = graph.addNode<Node>(NodeType.ENTRYPOINT.name)
-
-            node.setAttribute(ENTRYPOINT, true)
-            node.setAttribute(METHODSIGNATURE, record.sig)
-            node.setAttribute(NODETYPE, NodeType.ENTRYPOINT)
-
-            node.setAttribute(UICLASS, CLASS_ENTRYPOINT)
-            node.setAttribute(UILABEL, "ENTRY ${record.sig}")
+            entry = graph.add(NodeType.ENTRYPOINT.name, NodeType.ENTRYPOINT, record.sig)
         }
 
-        override fun visit(record: TraceRecord.EntryScope, arg: Unit) {
-            val node = nodeFor(record.ref)
-            val entry = graph.getNode<Node>(NodeType.ENTRYPOINT.name)
-
-            edgeBetween(node, entry) {
-                setAttribute(EDGETYPE, EdgeType.SCOPE)
-                setAttribute(UICLASS, CLASS_SCOPE)
-            }
-        }
+        override fun visit(record: TraceRecord.EntryScope, arg: Unit) = graph.connect(nodeFor(record.ref), entry, EdgeType.SCOPE)
 
         override fun visit(record: TraceRecord.EntryParameter, arg: Unit) {
             val node = nodeFor(record.ref)
-            val entry = graph.getNode<Node>(NodeType.ENTRYPOINT.name)
-
-            node.setAttribute(ENTRYPARAMETER, true)
-
-            edgeBetween(entry, node) {
-                setAttribute(UICLASS, CLASS_SUPPLIES)
-                setAttribute(EDGETYPE, EdgeType.SUPPLIES)
-            }
+            graph.nodes[node].entryParameter = true
+            graph.connect(entry, node, EdgeType.SUPPLIES)
         }
 
-        //  Method Calls
+        //
+        //  Calls
+        //
 
         override fun visit(record: TraceRecord.StaticLibraryMethodCall, arg: Unit) {
             val method = nodeFor(record.method)
-            method.setAttribute(STATIC, true)
-
-            record.params.forEachIndexed { index, param ->
-                val pnode = nodeFor(param)
-                edgeBetween(pnode, method) {
-                    setAttribute(UICLASS, CLASS_PARAMETER)
-                    setAttribute(UILABEL, "\$$index")
-                    setAttribute(EDGETYPE, EdgeType.PARAMETER)
-                }
-            }
-
-            if (record.result != null) {
-                val result = nodeFor(record.result!!)
-                edgeBetween(method, result) {
-                    setAttribute(UICLASS, CLASS_SUPPLIES)
-                    setAttribute(EDGETYPE, EdgeType.SUPPLIES)
-                }
-            }
-
-            checkAggregation(record)
-            checkTransformation(record)
+            graph.nodes[method].static = true
+            call(method, record.params, record.result)
         }
 
         override fun visit(record: TraceRecord.InstanceLibraryMethodCall, arg: Unit) {
             val method = nodeFor(record.method)
+            graph.connect(nodeFor(record.scope), method, EdgeType.SCOPE)
+            call(method, record.params, record.result)
+        }
 
-            val scope = nodeFor(record.scope)
-            edgeBetween(scope, method) {
-                setAttribute(UICLASS, CLASS_SCOPE)
-                setAttribute(EDGETYPE, EdgeType.SCOPE)
-            }
-
-            record.params.forEachIndexed { index, param ->
-                val pnode = nodeFor(param)
-                edgeBetween(pnode, method) {
-                    setAttribute(UICLASS, CLASS_PARAMETER)
-                    setAttribute(UILABEL, "\$$index")
-                    setAttribute(EDGETYPE, EdgeType.PARAMETER)
-                }
-            }
-
-            if (record.result != null) {
-                val result = nodeFor(record.result!!)
-                edgeBetween(method, result) {
-                    setAttribute(UICLASS, CLASS_SUPPLIES)
-                    setAttribute(EDGETYPE, EdgeType.SUPPLIES)
-                }
-            }
-
-            checkAggregation(record)
-            checkTransformation(record)
+        private fun call(method: Int, params: Array<StackValue>, result: StackValue?) {
+            params.forEachIndexed { index, param -> graph.connect(nodeFor(param), method, EdgeType.PARAMETER, index) }
+            if (result != null) graph.connect(method, nodeFor(result), EdgeType.SUPPLIES)
         }
 
         override fun visit(record: TraceRecord.SynthesisedReturnValue, arg: Unit) {
-            val node = nodeFor(record.result)
-            node.setAttribute(SYNTHETIC, true)
+            graph.nodes[nodeFor(record.result)].synthetic = true
         }
 
+        //
         //  Members
+        //
 
         override fun visit(record: TraceRecord.StaticFieldPut, arg: Unit) {
-            val node = nodeFor(record.newValue)
-            node.setAttribute(STATICFIELD, true)
+            graph.nodes[nodeFor(record.newValue)].staticField = true
         }
 
         override fun visit(record: TraceRecord.ObjectFieldPut, arg: Unit) {
             val self = nodeFor(record.ref)
-            val value = nodeFor(record.newValue)
-
-            edgeBetween(value, self) {
-                setAttribute(UICLASS, CLASS_AGGREGATION)
-                setAttribute(UILABEL, record.field)
-                setAttribute(EDGETYPE, EdgeType.AGGREGATION)
-            }
+            graph.connect(nodeFor(record.newValue), self, EdgeType.AGGREGATION, record.field)
         }
 
         override fun visit(record: TraceRecord.ArrayMemberPut, arg: Unit) {
             val self = nodeFor(record.ref)
-            val value = nodeFor(record.newValue)
-
-            edgeBetween(value, self) {
-                setAttribute(UICLASS, CLASS_AGGREGATION)
-                setAttribute(UILABEL, "$" + record.index.label())
-                setAttribute(EDGETYPE, EdgeType.AGGREGATION)
-            }
+            graph.connect(nodeFor(record.newValue), self, EdgeType.AGGREGATION, record.index)
         }
 
         override fun visit(record: TraceRecord.ArrayMemberGet, arg: Unit) {
-            val idx = nodeFor(record.index)
-            val value = nodeFor(record.value)
-
-            edgeBetween(idx, value) {
-                setAttribute(UICLASS, CLASS_TRANSFORMATION)
-                setAttribute(EDGETYPE, EdgeType.TRANSFORMATION)
-            }
+            val index = nodeFor(record.index)
+            transformation(index, nodeFor(record.value))
         }
 
         override fun visit(record: TraceRecord.DefaultInstanceFieldValue, arg: Unit) {
             val self = nodeFor(record.ref)
             val value = nodeFor(record.value)
-
-            value.setAttribute(SYNTHETIC, true)
-
-            edgeBetween(value, self) {
-                setAttribute(UICLASS, CLASS_AGGREGATION)
-                setAttribute(UILABEL, record.field)
-                setAttribute(EDGETYPE, EdgeType.AGGREGATION)
-            }
+            graph.nodes[value].synthetic = true
+            graph.connect(value, self, EdgeType.AGGREGATION, record.field)
         }
 
-        override fun visit(record: TraceRecord.DefaultStaticFieldValue, arg: Unit) {
-//            val value = nodeFor(record.value)
-//
-//            value.setAttribute(SYNTHETIC, true)
-//            value.setAttribute(STATIC, true)
-        }
+        override fun visit(record: TraceRecord.DefaultStaticFieldValue, arg: Unit) { }
 
-        //  Transformation
-        
+        //
+        //  Transformations
+        //
+
         override fun visit(record: TraceRecord.StackTransformation, arg: Unit) {
-
-            val operator = nodeFor(record.operator)
-
+            val operator = operator(record.operator)
             val lhs = nodeFor(record.lhs)
             val rhs = nodeFor(record.rhs)
             val result = nodeFor(record.result)
-
-            edgeBetween(lhs, operator) {
-                setAttribute(UICLASS, CLASS_TRANSFORMATION)
-                setAttribute(EDGETYPE, EdgeType.TRANSFORMATION)
-            }
-
-            edgeBetween(rhs, operator) {
-                setAttribute(UICLASS, CLASS_TRANSFORMATION)
-                setAttribute(EDGETYPE, EdgeType.TRANSFORMATION)
-            }
-
-            edgeBetween(operator, result) {
-                setAttribute(UICLASS, CLASS_TRANSFORMATION)
-                setAttribute(EDGETYPE, EdgeType.TRANSFORMATION)
-            }
+            transformation(lhs, operator)
+            transformation(rhs, operator)
+            transformation(operator, result)
         }
 
         override fun visit(record: TraceRecord.NotValueTransformation, arg: Unit) {
-
-            val op = notNode()
-
+            val operator = operator(NotOperator)
             val input = nodeFor(record.input)
             val output = nodeFor(record.output)
-
-            edgeBetween(input, op) {
-                setAttribute(UICLASS, CLASS_TRANSFORMATION)
-                setAttribute(EDGETYPE, EdgeType.TRANSFORMATION)
-            }
-
-            edgeBetween(op, output) {
-                setAttribute(UICLASS, CLASS_TRANSFORMATION)
-                setAttribute(EDGETYPE, EdgeType.TRANSFORMATION)
-            }
+            transformation(input, operator)
+            transformation(operator, output)
         }
 
         override fun visit(record: TraceRecord.StackCast, arg: Unit) {
-
             val lhs = nodeFor(record.lhs)
             val rhs = nodeFor(record.rhs)
-            val op = castNode(record.rhs.type)
-
-            edgeBetween(lhs, op) {
-                setAttribute(UICLASS, CLASS_TRANSFORMATION)
-                setAttribute(EDGETYPE, EdgeType.TRANSFORMATION)
-            }
-
-            edgeBetween(op, rhs) {
-                setAttribute(UICLASS, CLASS_TRANSFORMATION)
-                setAttribute(EDGETYPE, EdgeType.TRANSFORMATION)
-            }
+            val operator = graph.add(null, NodeType.OPERATOR, CastOperator) { castType = record.rhs.type }
+            transformation(lhs, operator)
+            transformation(operator, rhs)
         }
 
         override fun visit(record: TraceRecord.StringConcat, arg: Unit) {
-
-            val operator = concatNode()
-
+            val operator = operator(ConcatOperator)
             val lhs = nodeFor(record.lhs)
             val rhs = nodeFor(record.rhs)
             val result = nodeFor(record.result)
-
-            edgeBetween(lhs, operator) {
-                setAttribute(UICLASS, CLASS_TRANSFORMATION)
-                setAttribute(EDGETYPE, EdgeType.TRANSFORMATION)
-            }
-
-            edgeBetween(rhs, operator) {
-                setAttribute(UICLASS, CLASS_TRANSFORMATION)
-                setAttribute(EDGETYPE, EdgeType.TRANSFORMATION)
-            }
-
-            edgeBetween(operator, result) {
-                setAttribute(UICLASS, CLASS_TRANSFORMATION)
-                setAttribute(EDGETYPE, EdgeType.TRANSFORMATION)
-            }
+            transformation(lhs, operator)
+            transformation(rhs, operator)
+            transformation(operator, result)
         }
 
         override fun visit(record: TraceRecord.Stringification, arg: Unit) {
-
-            val lhs = nodeFor(record.value)
-            val rhs = nodeFor(record.result)
-            val op = stringifyNode()
-
-            edgeBetween(lhs, op) {
-                setAttribute(UICLASS, CLASS_TRANSFORMATION)
-                setAttribute(EDGETYPE, EdgeType.TRANSFORMATION)
-            }
-
-            edgeBetween(op, rhs) {
-                setAttribute(UICLASS, CLASS_TRANSFORMATION)
-                setAttribute(EDGETYPE, EdgeType.TRANSFORMATION)
-            }
+            val value = nodeFor(record.value)
+            val text = nodeFor(record.result)
+            val operator = operator(StringifyOperator)
+            transformation(value, operator)
+            transformation(operator, text)
         }
 
-        //  Conditions
-        
+        //  What is assumed, and how paths end, is not part of the graph
+
         override fun visit(record: TraceRecord.Assertion, arg: Unit) { }
-        
-        //  Errors
-
         override fun visit(record: TraceRecord.Halt, arg: Unit) { }
-
         override fun visit(record: TraceRecord.UncaughtException, arg: Unit) { }
-
-        //
-        //  Transformation & Aggregation Handling
-        //
-
-        private fun checkTransformation(record: TraceRecord.StaticLibraryMethodCall) {
-
-        }
-
-        private fun checkTransformation(record: TraceRecord.InstanceLibraryMethodCall) {
-
-        }
-
-        private fun checkAggregation(record: TraceRecord.StaticLibraryMethodCall) {
-
-        }
-
-        private fun checkAggregation(record: TraceRecord.InstanceLibraryMethodCall) {
-
-        }
     }
 }

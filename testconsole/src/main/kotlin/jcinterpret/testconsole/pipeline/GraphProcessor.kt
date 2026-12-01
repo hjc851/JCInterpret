@@ -1,11 +1,11 @@
 package jcinterpret.testconsole.pipeline
 
-import jcinterpret.core.trace.EntryPointExecutionTraces
 import jcinterpret.document.DocumentUtils
 import jcinterpret.graph.analysis.concern.toGraph
 import jcinterpret.graph.serialization.toSerializable
 import jcinterpret.pipeline.ExecutionGraphCondenser
 import jcinterpret.pipeline.TraceModelBuilder
+import jcinterpret.pipeline.TraceStore
 import java.io.Serializable
 import java.nio.file.FileSystem
 import java.nio.file.Files
@@ -66,30 +66,29 @@ object GraphProcessor {
         //  List all of the execution traces for the project
         println("Loading $id")
         val entryPointTraceFiles = Files.list(project)
-            .filter { !Files.isDirectory(it) && !Files.isHidden(it) && it.fileName.toString().endsWith(".ser")}
+            .filter { TraceStore.isStore(it) }
             .use { it.toList() }
 
         if (entryPointTraceFiles.isEmpty()) return
 
-        for (entryPointFile in entryPointTraceFiles) {
+        for (entryPointFile in entryPointTraceFiles) TraceStore.open(entryPointFile).use { eptraces ->
             //  Load the trace
-            val eptraces = DocumentUtils.readObject(entryPointFile, EntryPointExecutionTraces::class)
             val epsig = eptraces.entryPoint.toString().replace("/", ".")
                 .replace("\"", ".")
 
             // No traces means no graph
-            if (eptraces.executionTraces.isEmpty()) continue
+            if (eptraces.size == 0) return@use
 
             // This trace will be stored in ${root}/${id}/${ep}
             val epout = pout.resolve(epsig)
             if (Files.notExists(epout)) Files.createDirectory(epout)
 
             //  Build the entry point traces (i.e. construct the graphs + process)
-            println("\tBuilding trace models for $epsig (${eptraces.executionTraces.size} traces)")
-            val traceModels = (0 until eptraces.executionTraces.size).toList()
+            println("\tBuilding trace models for $epsig (${eptraces.size} traces)")
+            val traceModels = (0 until eptraces.size).toList()
                 .parallelStream()
                 .map { index ->
-                    TraceModelBuilder.build(id, index, eptraces.executionTraces[index])
+                    TraceModelBuilder.build(id, index, eptraces[index])
                 }
                 .use { it.toList() }
 
@@ -98,7 +97,7 @@ object GraphProcessor {
             val models = traceModels.let { condenser.condenseTraces(it) }
 
             //  Exit if we have no models
-            if (models.isEmpty()) continue
+            if (models.isEmpty()) return@use
 
             // Save the manifest of graph weightings
             DocumentUtils.writeObject(

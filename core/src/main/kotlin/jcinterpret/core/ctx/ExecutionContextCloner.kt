@@ -19,7 +19,7 @@ object ExecutionContextCloner {
         val records = oldCtx.records.fork()
         val descriptorLibrary = oldCtx.descriptorLibrary
         val sourceList = oldCtx.sourceLibrary
-        val heapArea = clone(oldCtx.heapArea)
+        val heapArea = oldCtx.heapArea.fork()
         val classArea = clone(oldCtx.classArea)
         val nativeArea = oldCtx.nativeArea
         val frames = clone(oldCtx.frames)
@@ -39,10 +39,6 @@ object ExecutionContextCloner {
             oldCtx.conditions.copy(),
             oldCtx.instructionCount
         )
-    }
-
-    fun clone(oldHeap: HeapArea): HeapArea {
-        return oldHeap.copy(oldHeap.storage.mapValuesTo(mutableMapOf()) { clone(it.value) })
     }
 
     fun clone(value: HeapValue): HeapValue {
@@ -82,7 +78,7 @@ object ExecutionContextCloner {
                 SymbolicArray (
                     value.id,
                     value.type as ArrayTypeSignature,
-                    value.storage.toMutableMap(),
+                    LinkedHashMap(value.storage),
                     value.size,
                     value.zeroed,
                     value.elementSizes

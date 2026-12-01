@@ -49,14 +49,25 @@ loaded throws a `RetryFault` before taking operands, and is executed again after
 
 Forks share the records made before them, and method tables are shared by all paths. Graphs are large, so
 the pipeline builds them as needed and compares `PreparedGraph`s, which are small and do not refer to them.
-How many are built at a time depends on the size of the heap.
+How many are built at a time depends on the size of the heap. Traces are written as paths end, each by
+itself, and read as they are needed (`TraceStore`).
+
+Nodes match if they are of the same `Kinds`: operators and methods by what they are called, values by what they
+are, and objects by their class if it is of the library, or otherwise by what they consist of. Names chosen by the
+program make no difference.
+
+Objects of the heap are shared by paths until used, so nothing may hold on to one across a fork. Expressions are
+decoded once for all paths. As values are told apart by identity, decoded instructions must not contain any.
 
 ## Limits
 
 - There is no solver. A path knows the conditions it decided and no more, so may be infeasible.
 - Arrays keep elements by index expression, where different expressions are taken to be different elements.
-- Library calls do not throw, call back, or change the objects passed to them.
-- A collection is taken to hold what the program is seen to add to it. Otherwise its contents are symbolic.
+- Library calls do not throw, call back, or change the objects passed to them, other than those that `Library`
+  models: of arrays, of lists, stacks and queues, and functions of values that are known. Where what a modelled
+  call does is uncertain, what it could have changed becomes unknown.
+- Other collections are taken to hold what the program is seen to add to them, or else their contents are symbolic.
+- Iterating does not notice that a collection was changed meanwhile.
 - Threads, `monitorenter` and assertions have no effect.
 - Loops, recursion, instructions and paths are limited. Paths cut short contain a `Truncated` record.
 - Source up to Java 25 is supported, other than preview features. The language level is that of `jdkHome`,

@@ -15,8 +15,9 @@ class TraceModel (
     val projId: String,
     val idx: Int,
     val ex: ExecutionGraph,
-    private val analysed: Graph = ex.graph
+    private val prune: Boolean = false
 ) {
+    private val analysed: Graph by lazy { if (prune) LiteralChainGraphPruner.prune(ex.graph) else ex.graph }
     val taint: TaintedSubgraph by lazy { TaintedSubgraphFinder.find(analysed) }
     val secondaryConcerns: List<SecondaryConcern> by lazy { SecondaryConcernFinder.find(analysed, taint) }
 }
@@ -24,7 +25,7 @@ class TraceModel (
 object TraceModelBuilder {
     fun buildPruned(id: String, idx: Int, trace: ExecutionTrace): TraceModel {
         val egraph = ExecutionGraphBuilder.build("$id-$idx", trace)
-        return TraceModel(id, idx, egraph, LiteralChainGraphPruner.prune(egraph.graph))
+        return TraceModel(id, idx, egraph, prune = true)
     }
 
     fun build(id: String, idx: Int, trace: ExecutionTrace): TraceModel =

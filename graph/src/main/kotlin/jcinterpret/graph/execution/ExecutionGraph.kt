@@ -5,7 +5,10 @@ import jcinterpret.core.trace.TraceRecord
 import org.graphstream.graph.Graph
 
 class ExecutionGraph (
-    val graph: Graph,
+    val data: GraphData,
     val heap: HeapArea,
     val assertions: List<TraceRecord.Assertion>
-)
+) {
+    /** Large, so is only made if it is asked for. */
+    val graph: Graph by lazy { data.toGraph() }
+}

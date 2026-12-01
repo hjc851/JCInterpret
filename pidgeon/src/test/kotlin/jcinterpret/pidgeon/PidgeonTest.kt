@@ -5,12 +5,12 @@ import jcinterpret.core.memory.stack.BinaryOperator
 import jcinterpret.core.memory.stack.StackType
 import jcinterpret.core.memory.stack.StackValue
 import jcinterpret.core.memory.stack.SymbolicValue
-import jcinterpret.core.trace.EntryPointExecutionTraces
 import jcinterpret.document.DocumentUtils
 import jcinterpret.graph.serialization.GraphSerializationAdapter
 import jcinterpret.graph.serialization.KeyValuePair
 import jcinterpret.graph.serialization.NodeSerializationAdapter
 import jcinterpret.pidgeon.utils.GraphExport
+import jcinterpret.pipeline.TraceStore
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -66,8 +66,7 @@ class PidgeonTest {
         assertEquals(listOf("one"), summary.traced)
         assertEquals(emptyList<Failure>(), summary.failures)
 
-        val traces = DocumentUtils.readObject(root.resolve("traces/one/$main.ser"), EntryPointExecutionTraces::class)
-        assertEquals(2, traces.executionTraces.size)
+        TraceStore.open(root.resolve("traces/one/$main.traces")).use { assertEquals(2, it.size) }
         assertTrue(exists("graphs/one/$main/manifest.json"))
 
         val manifest = DocumentUtils.jsonMapper.readTree(root.resolve("graphs/one/$main/manifest.json").toFile())
@@ -102,7 +101,9 @@ class PidgeonTest {
         val summary = run(bytecode)
         assertEquals(listOf("p"), summary.traced)
         assertEquals("LOther;main([Ljava/lang/String;)V", summary.failures.single().entryPoint)
-        assertTrue(exists("traces/p/$main.ser"))
+        assertTrue(exists("traces/p/$main.traces"))
+        // Nor does it leave anything that could be taken for its traces
+        assertEquals(1, Files.list(root.resolve("traces/p")).use { it.count() })
     }
 
     @Test
@@ -172,7 +173,7 @@ class PidgeonTest {
         val summary = run()
         assertEquals(emptyList<Failure>(), summary.failures)
         assertEquals(listOf("compact", "p"), summary.traced)
-        assertTrue(exists("traces/compact/LApp;main()V.ser"))
+        assertTrue(exists("traces/compact/LApp;main()V.traces"))
     }
 
     @Test

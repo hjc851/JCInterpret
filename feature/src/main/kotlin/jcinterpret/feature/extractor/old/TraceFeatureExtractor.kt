@@ -3,7 +3,7 @@ package jcinterpret.feature.extractor.old
 import jcinterpret.core.memory.heap.*
 import jcinterpret.core.memory.stack.*
 import jcinterpret.core.trace.*
-import jcinterpret.document.DocumentUtils
+import jcinterpret.pipeline.TraceStore
 import jcinterpret.testconsole.features.featureset.*
 import java.nio.file.Files
 import java.nio.file.Path
@@ -27,20 +27,19 @@ object TraceFeatureExtractor {
             println("\t$id - ${index + 1} of ${projects.count()}")
 
             val traceSetFiles = Files.list(project)
-                .filter { !Files.isDirectory(it) && !Files.isHidden(it) && it.fileName.toString().endsWith(".ser") }
+                .filter { TraceStore.isStore(it) }
                 .use { it.toList() }
 
-            traceSetFiles.forEach { traceSetPath ->
-                val eptraces = DocumentUtils.readObject(traceSetPath, EntryPointExecutionTraces::class)
+            traceSetFiles.forEach { traceSetPath -> TraceStore.open(traceSetPath).use { eptraces ->
                 val epsig = eptraces.entryPoint.toString().replace("/", ".")
                     .replace("\"", ".")
 
                 val traceId = "$id-$epsig"
 
-                IntStream.range(0, eptraces.executionTraces.size)
+                IntStream.range(0, eptraces.size)
                     .parallel()
                     .forEach { index ->
-                        val trace = eptraces.executionTraces[index]
+                        val trace = eptraces[index]
                         val features =
                             featuresForTrace(
                                 trace
@@ -63,7 +62,7 @@ object TraceFeatureExtractor {
                     }
 
                 System.gc()
-            }
+            } }
         }
     }
 

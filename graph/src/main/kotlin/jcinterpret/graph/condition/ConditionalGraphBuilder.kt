@@ -4,72 +4,52 @@ import jcinterpret.core.memory.stack.StackValue
 import jcinterpret.core.trace.TraceRecord
 import jcinterpret.signature.ClassTypeSignature
 
+/**
+ * Merges paths into a tree of the conditions they decided, with a terminal for each path.
+ * Branches that no path took are left out.
+ */
 object ConditionalGraphBuilder {
+
+    private class Path(val records: List<TraceRecord>) {
+        val decisions = records.indices.filter { records[it] is TraceRecord.Assertion }
+
+        fun decision(depth: Int) = decisions.getOrNull(depth)?.let { records[it] as TraceRecord.Assertion }
+
+        /** What was done between a decision and the one before it, or after the last. */
+        fun preceding(depth: Int): List<TraceRecord> =
+            records.subList(if (depth == 0) 0 else decisions[depth - 1] + 1, decisions.getOrElse(depth) { records.size })
+    }
 
     fun build(records: List<List<TraceRecord>>): RootBranchGraphNode {
         val root = RootBranchGraphNode()
-        root.next = build(records, 0).apply {
-            parent = root
-        }
+        if (records.isNotEmpty()) root.next = build(records.map { Path(it) }, 0).apply { parent = root }
         return root
     }
 
-    private fun build(records: List<List<TraceRecord>>, lastForkIndex: Int): BranchGraphNode {
-        val first = records.firstOrNull()
-
-        if (first == null) {
-            return RegularTerminateNode(emptyList())
+    private fun build(paths: List<Path>, depth: Int): BranchGraphNode {
+        // Paths can also differ by what is not recorded as a condition
+        val groups = paths.groupBy { it.decision(depth)?.condition }
+        val nodes = groups.flatMap { (condition, group) ->
+            if (condition == null) group.map { terminal(it, depth) } else listOf(branch(condition, group, depth))
         }
-
-        val nextForkIndex = nextAssertionIndex(first, lastForkIndex)
-        if (nextForkIndex != null) {
-
-            val assertion = first[nextForkIndex] as TraceRecord.Assertion
-            val condition = assertion.condition
-
-            val precedingRecords = if (lastForkIndex == 0) first.subList(0, nextForkIndex-1)
-            else first.subList(lastForkIndex+1, nextForkIndex-1)
-
-            val trueTracers = records.filter { (it[nextForkIndex] as TraceRecord.Assertion).truth }
-            val falseTracers = records.filterNot { (it[nextForkIndex] as TraceRecord.Assertion).truth }
-
-            val node = ConditionalBranchGraphNode(condition, precedingRecords)
-            node.trueBranch = build(trueTracers, nextForkIndex).apply {
-                parent = node
-            }
-
-            node.falseBranch = build(falseTracers, nextForkIndex).apply {
-                parent = node
-            }
-
-            return node
-
-        } else {
-            val startIndex = if (lastForkIndex == 0) 0
-            else if (lastForkIndex+1 > first.size-1) first.size-1
-            else lastForkIndex+1
-            val endIndex = first.size-1
-
-            val remainingRecords = first.subList(startIndex, endIndex)
-
-            val last = remainingRecords.lastOrNull()
-
-            if (last is TraceRecord.UncaughtException)
-                return UncaughtExceptionTerminalNode(last.type, remainingRecords)
-
-            if (last is TraceRecord.Halt)
-                return HaltTerminalNode(last.msg, remainingRecords)
-
-            return RegularTerminateNode(remainingRecords)
-        }
+        return nodes.singleOrNull() ?: ForkBranchGraphNode(nodes).also { fork -> nodes.forEach { it.parent = fork } }
     }
 
-    private fun nextAssertionIndex(records: List<TraceRecord>, lastForkIndex: Int): Int? {
-        for (i in lastForkIndex+1 until records.size)
-            if (records[i] is TraceRecord.Assertion)
-                return i
+    private fun branch(condition: StackValue, paths: List<Path>, depth: Int): BranchGraphNode {
+        val node = ConditionalBranchGraphNode(condition, paths.first().preceding(depth))
+        val (holds, fails) = paths.partition { it.decision(depth)!!.truth }
+        if (holds.isNotEmpty()) node.trueBranch = build(holds, depth + 1).apply { parent = node }
+        if (fails.isNotEmpty()) node.falseBranch = build(fails, depth + 1).apply { parent = node }
+        return node
+    }
 
-        return null
+    private fun terminal(path: Path, depth: Int): BranchGraphNode {
+        val remaining = path.preceding(depth)
+        return when (val last = remaining.lastOrNull()) {
+            is TraceRecord.UncaughtException -> UncaughtExceptionTerminalNode(last.type, remaining)
+            is TraceRecord.Halt -> HaltTerminalNode(last.msg, remaining)
+            else -> RegularTerminateNode(remaining)
+        }
     }
 }
 
@@ -78,8 +58,12 @@ abstract class BranchGraphNode {
     abstract var parent: BranchGraphNode
 
     fun height(): Int {
-        return 1 + (children.map { it.height() }.max() ?: 0)
+        return 1 + (children.maxOfOrNull { it.height() } ?: 0)
     }
+
+    /** The conditions that lead to each terminal. */
+    open fun conditions(): List<List<Pair<StackValue, Boolean>>> =
+        if (children.isEmpty()) listOf(emptyList()) else children.flatMap { it.conditions() }
 
     fun size(): Int {
         return children.map { it.size() }.sum() + 1
@@ -133,10 +117,7 @@ class RootBranchGraphNode: BranchGraphNode() {
     }
 
     fun uniqueConditions(): Set<Set<Pair<StackValue, Boolean>>> {
-        val conds = ((next as? ConditionalBranchGraphNode)?.accumulateConditions() ?: emptyList())
-            .map { it.toSet() }
-            .toSet()
-        return conds
+        return next?.conditions().orEmpty().map { it.toSet() }.filter { it.isNotEmpty() }.toSet()
     }
 }
 
@@ -146,23 +127,20 @@ class ConditionalBranchGraphNode(
 ): BranchGraphNode() {
     override lateinit var parent: BranchGraphNode
 
-    lateinit var trueBranch: BranchGraphNode
-    lateinit var falseBranch: BranchGraphNode
+    var trueBranch: BranchGraphNode? = null
+    var falseBranch: BranchGraphNode? = null
 
     override val children: List<BranchGraphNode>
-        get() = listOf(trueBranch, falseBranch)
+        get() = listOfNotNull(trueBranch, falseBranch)
 
-    fun accumulateConditions(): List<MutableList<Pair<StackValue, Boolean>>> {
-        val trueAccumulation = (trueBranch as? ConditionalBranchGraphNode)?.accumulateConditions()
-            ?: listOf(mutableListOf())
-        val falseAccumulation = (falseBranch as? ConditionalBranchGraphNode)?.accumulateConditions()
-            ?: listOf(mutableListOf())
+    override fun conditions(): List<List<Pair<StackValue, Boolean>>> =
+        (trueBranch?.conditions().orEmpty().map { listOf(condition to true) + it }) +
+        (falseBranch?.conditions().orEmpty().map { listOf(condition to false) + it })
+}
 
-        trueAccumulation.forEach { it.add(0, condition to true) }
-        falseAccumulation.forEach { it.add(0, condition to false) }
-
-        return trueAccumulation + falseAccumulation
-    }
+/** Where paths part other than by a condition. */
+class ForkBranchGraphNode(override val children: List<BranchGraphNode>): BranchGraphNode() {
+    override lateinit var parent: BranchGraphNode
 }
 
 abstract class TerminalBranchNode: BranchGraphNode()

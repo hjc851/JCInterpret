@@ -91,6 +91,17 @@ class PipelineTest {
     }
 
     @Test
+    fun `the text of a value is not the value`() {
+        val graph = model("int x = a.length + 1; r = x * 2; System.out.println(\"n\" + x);").ex.graph
+        val toString = graph.getNodeSet<Node>().single { it.getAttribute<Any?>(NodeAttributeKeys.UILABEL) == "toString" }
+        val value = toString.getEnteringEdgeSet<Edge>().single().getSourceNode<Node>()
+        val text = toString.getLeavingEdgeSet<Edge>().single().getTargetNode<Node>()
+        assertNotEquals(value.id, text.id)
+        assertNotNull(value.getAttribute<Any?>(NodeAttributeKeys.VALUE))
+        assertNotNull(text.getAttribute<Any?>(NodeAttributeKeys.STRING))
+    }
+
+    @Test
     fun `labels do not vary between runs`() {
         fun labels() = model("r = a.length * 2 + 1; String s = \"a\" + a.length;").ex.graph.getNodeSet<Node>()
             .map { it.getAttribute<Any>(NodeAttributeKeys.UILABEL).toString() }

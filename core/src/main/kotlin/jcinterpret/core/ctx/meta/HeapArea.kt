@@ -6,7 +6,9 @@ import jcinterpret.core.ctx.Operators
 import jcinterpret.core.memory.heap.*
 import jcinterpret.core.memory.stack.*
 import jcinterpret.signature.*
+import jcinterpret.core.ctx.ExecutionContextCloner
 import java.io.Serializable
+import java.util.BitSet
 
 class HeapArea (
     private var counter: Int,
@@ -62,8 +64,32 @@ class HeapArea (
         if (isNull) nulls.add(ref.id)
     }
 
-    fun copy(values: MutableMap<Int, HeapValue>) =
-        HeapArea(currentId(), values, literalRefs.toMutableMap(), nullable.toMutableSet(), nulls.toMutableSet())
+    //
+    //  Forking
+    //
+
+    // Objects that another path has as well, which are copied once this one uses them
+    @Transient private var shared: BitSet? = null
+
+    /** A copy that shares the objects there are, until either path uses them. So nothing may hold on to one across a fork. */
+    fun fork(): HeapArea {
+        val copy = HeapArea(currentId(), LinkedHashMap(storage), HashMap(literalRefs), HashSet(nullable), HashSet(nulls))
+        shared = BitSet(counter).apply { set(0, counter) }
+        copy.shared = BitSet(counter).apply { set(0, counter) }
+        return copy
+    }
+
+    /** Once a path has ended, objects no longer change. */
+    fun seal(): HeapArea = also { shared = null }
+
+    private fun use(id: Int): HeapValue {
+        val value = storage.getValue(id)
+        val shared = shared
+        if (shared == null || !shared.get(id)) return value
+
+        shared.clear(id)
+        return ExecutionContextCloner.clone(value).also { if (it !== value) storage[id] = it }
+    }
 
     fun allocateSymbol(ctx: ExecutionContext, type: PrimitiveTypeSignature): SymbolicValue {
         val desc = ctx.descriptorLibrary.getDescriptor(type)
@@ -215,7 +241,7 @@ class HeapArea (
     fun promote(ctx: ExecutionContext, value: ReferenceValue, type: ReferenceTypeSignature) {
 
         val id = value.id
-        val existing = storage[id]!! as ObjectType
+        val existing = use(id) as ObjectType
 
         val obj = when {
             type == BoxedTypeSignature.CHARACTER    -> BoxedStackValueObject(id, type as ClassTypeSignature, allocateSymbol(ctx, PrimitiveTypeSignature.CHAR))
@@ -247,11 +273,11 @@ class HeapArea (
     fun dereference(ref: ReferenceValue): HeapValue {
         if (isNull(ref)) throw JavaFault("java/lang/NullPointerException")
         nullable.remove(ref.id)
-        return storage.getValue(ref.id)
+        return use(ref.id)
     }
 
     /** The object referred to, without implying that the program can use it. */
-    fun peek(ref: ReferenceValue): HeapValue = storage.getValue(ref.id)
+    fun peek(ref: ReferenceValue): HeapValue = use(ref.id)
 
     fun classOf(ref: ReferenceValue): TypeSignature = (peek(ref) as ClassObject).value
 }

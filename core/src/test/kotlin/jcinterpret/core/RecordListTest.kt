@@ -30,7 +30,7 @@ class RecordListTest {
                 list.callsOn(StackReference(ref))
             )
             assertEquals(expected.size, list.size)
-            assertEquals(expected, list.seal())
+            assertEquals(expected, list.seal().flatMap { it.records.asList() })
         }
     }
 }

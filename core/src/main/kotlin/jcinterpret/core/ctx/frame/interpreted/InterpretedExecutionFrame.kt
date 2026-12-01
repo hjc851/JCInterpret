@@ -82,6 +82,9 @@ class InterpretedExecutionFrame (
         }
     }
 
+    /** Schedules instructions that are in the order of the stack, so of which the last is executed first. */
+    fun schedule(sequence: Array<InterpretedInstruction>) { for (instruction in sequence) instructions.push(instruction) }
+
     /** Schedules instructions to be executed in the order given. */
     fun run(sequence: List<InterpretedInstruction>) { for (i in sequence.indices.reversed()) instructions.push(sequence[i]) }
     fun run(vararg sequence: InterpretedInstruction) { for (i in sequence.indices.reversed()) instructions.push(sequence[i]) }

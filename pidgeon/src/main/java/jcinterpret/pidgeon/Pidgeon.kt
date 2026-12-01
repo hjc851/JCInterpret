@@ -8,7 +8,6 @@ import jcinterpret.core.bytecode.BytecodeLibraryFactory
 import jcinterpret.core.descriptors.DescriptorLibraryFactory
 import jcinterpret.core.descriptors.qualifiedSignature
 import jcinterpret.core.source.SourceLibraryFactory
-import jcinterpret.core.trace.EntryPointExecutionTraces
 import jcinterpret.core.trace.TraceRecord
 import jcinterpret.document.ConfigDocument
 import jcinterpret.document.DocumentUtils
@@ -23,6 +22,8 @@ import jcinterpret.pipeline.ExecutionGraphCondenser
 import jcinterpret.pipeline.FileUtils
 import jcinterpret.pipeline.Project
 import jcinterpret.pipeline.TraceModelBuilder
+import jcinterpret.pipeline.TraceStore
+import jcinterpret.signature.QualifiedMethodSignature
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
@@ -30,7 +31,11 @@ import java.nio.file.StandardCopyOption
 import java.time.Duration
 import java.time.Instant
 import java.util.Collections
+import java.util.concurrent.Executors
 import java.util.concurrent.ForkJoinPool
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.system.exitProcess
 
 /** Something that could not be processed, leaving the rest to continue without it. */
@@ -120,12 +125,12 @@ private class Run(private val document: ConfigDocument, private val root: Path) 
     }
 
     /** Fills a directory that only appears once it is complete, so that a failed run is not taken for a finished one. */
-    private fun writeDirectory(target: Path, write: (Path) -> Unit) {
+    private fun writeDirectory(target: Path, isComplete: () -> Boolean = { true }, write: (Path) -> Unit) {
         Files.createDirectories(target.parent)
         val partial = Files.createTempDirectory(target.parent, ".partial")
         try {
             write(partial)
-            Files.move(partial, target, StandardCopyOption.ATOMIC_MOVE)
+            if (isComplete()) Files.move(partial, target, StandardCopyOption.ATOMIC_MOVE)
         } finally {
             partial.toFile().deleteRecursively()
         }
@@ -139,9 +144,17 @@ private class Run(private val document: ConfigDocument, private val root: Path) 
         val pending = directories(projectsRoot).filter { Files.notExists(traceRoot.resolve(it.fileName.toString())) }
         println("Generating traces of ${pending.size} project(s)")
 
-        pending.parallelStream().forEach { path ->
-            val id = path.fileName.toString()
-            attempt(id, null) { load(id, path)?.let { trace(it) } }
+        // The paths of a project that have yet to be explored take memory
+        val pool = ForkJoinPool(minOf(Runtime.getRuntime().availableProcessors().toLong(), Runtime.getRuntime().maxMemory() / MEMORY_PER_PROJECT).coerceAtLeast(1).toInt())
+        try {
+            pool.submit {
+                pending.parallelStream().forEach { path ->
+                    val id = path.fileName.toString()
+                    attempt(id, null) { load(id, path)?.let { trace(it) } }
+                }
+            }.get()
+        } finally {
+            pool.shutdown()
         }
     }
 
@@ -178,21 +191,21 @@ private class Run(private val document: ConfigDocument, private val root: Path) 
             return
         }
 
-        val results = project.entries.parallelStream()
-            .map { entry -> attempt(project.id, entry.binding.qualifiedSignature().toString()) { trace(project, entry) } }
-            .toList()
-            .filterNotNull()
-        if (results.isEmpty()) return
-
-        writeDirectory(traceRoot.resolve(project.id)) { directory ->
-            for (traces in results)
-                DocumentUtils.writeObject(directory.resolve(fileName(traces.entryPoint.toString()) + ".ser"), traces)
+        val succeeded = AtomicBoolean()
+        val finished = attempt(project.id, null) {
+            writeDirectory(traceRoot.resolve(project.id), { succeeded.get() }) { directory ->
+                project.entries.parallelStream().forEach { entry ->
+                    val signature = entry.binding.qualifiedSignature()
+                    val file = directory.resolve(fileName(signature.toString()) + TraceStore.EXTENSION)
+                    val done = attempt(project.id, signature.toString()) { trace(project, signature, file) }
+                    if (done == null) Files.deleteIfExists(file) else succeeded.set(true)
+                }
+            }
         }
-        traced.add(project.id)
+        if (finished != null && succeeded.get()) traced.add(project.id)
     }
 
-    private fun trace(project: Project, entry: EntryPoint): EntryPointExecutionTraces {
-        val sig = entry.binding.qualifiedSignature()
+    private fun trace(project: Project, sig: QualifiedMethodSignature, file: Path) {
         val interpreter = JavaConcolicInterpreterFactory.build(
             if (isBytecode) ExecutionMode.PROJECT_BYTECODE else ExecutionMode.SOURCECODE,
             sig,
@@ -202,13 +215,27 @@ private class Run(private val document: ConfigDocument, private val root: Path) 
             config
         )
 
-        val traces = interpreter.execute()
+        var paths = 0
+        var truncated = 0
+        TraceStore.Writer(file, sig).use { store ->
+            // Written by another thread, which the next path is only ever a little ahead of
+            val writer = Executors.newSingleThreadExecutor()
+            try {
+                val ahead = ArrayDeque<Future<*>>()
+                interpreter.execute { trace ->
+                    paths++
+                    if (trace.records.any { it is TraceRecord.Truncated }) truncated++
+                    ahead.addLast(writer.submit { store.add(trace) })
+                    if (ahead.size > 2) ahead.removeFirst().get()
+                }
+                ahead.forEach { it.get() }
+            } finally {
+                writer.shutdownNow()
+                writer.awaitTermination(1, TimeUnit.MINUTES)
+            }
+        }
         if (interpreter.budgetExhausted) println("${project.id} $sig: has more paths than the ${config.maxPaths} explored")
-
-        val truncated = traces.count { trace -> trace.records.any { it is TraceRecord.Truncated } }
-        if (truncated > 0) println("${project.id} $sig: $truncated of ${traces.size} paths were cut short by a limit")
-
-        return EntryPointExecutionTraces(sig, traces.toTypedArray())
+        if (truncated > 0) println("${project.id} $sig: $truncated of $paths paths were cut short by a limit")
     }
 
     private fun fileName(signature: String) = signature.replace(Regex("[/\\\\:*?\"<>|]"), ".")
@@ -221,37 +248,36 @@ private class Run(private val document: ConfigDocument, private val root: Path) 
     fun generateGraphs() {
         for (project in directories(traceRoot)) {
             val id = project.fileName.toString()
-            val files = Files.list(project).use { files -> files.filter { it.toString().endsWith(".ser") }.sorted().toList() }
+            val files = Files.list(project).use { files -> files.filter { it.toString().endsWith(TraceStore.EXTENSION) }.sorted().toList() }
 
             for (file in files) {
-                val entryPoint = file.fileName.toString().removeSuffix(".ser")
+                val entryPoint = file.fileName.toString().removeSuffix(TraceStore.EXTENSION)
                 val target = graphRoot.resolve(id).resolve(entryPoint)
                 if (Files.notExists(target)) attempt(id, entryPoint) { generateGraphs(id, file, target) }
             }
         }
     }
 
-    private fun generateGraphs(id: String, file: Path, target: Path) {
-        val recorded = DocumentUtils.readObject(file, EntryPointExecutionTraces::class)
-        if (recorded.executionTraces.isEmpty()) return
+    private fun generateGraphs(id: String, file: Path, target: Path) = TraceStore.open(file).use { store ->
+        if (store.size > 0) generateGraphs(id, store, target)
+    }
 
-        println("Building graphs of $id ${recorded.entryPoint} (${recorded.executionTraces.size} traces)")
-        val build = { i: Int -> TraceModelBuilder.build(id, i, recorded.executionTraces[i]) }
+    private fun generateGraphs(id: String, store: TraceStore, target: Path) {
+        println("Building graphs of $id ${store.entryPoint} (${store.size} traces)")
+        val build = { i: Int -> TraceModelBuilder.build(id, i, store[i]) }
 
-        // How many graphs there is room for at a time depends on how large they are
-        val largest = recorded.executionTraces.maxOf { it.records.size }.toLong() * GRAPH_BYTES_PER_RECORD
-        val room = (Runtime.getRuntime().maxMemory() / 2 / largest.coerceAtLeast(1)).coerceIn(1, Runtime.getRuntime().availableProcessors().toLong()).toInt()
-
-        val condensed = ExecutionGraphCondenser(0.9, room).condenseIndices(recorded.executionTraces.size, build)
+        // How many traces there is room for at a time depends on how large they are
+        val largest = store.sizes.max().toLong()
+        val condensed = ExecutionGraphCondenser(0.9, room(largest * BYTES_PER_RECORD)).condenseIndices(store.size, build)
         println("\tCondensed to ${condensed.size}")
 
         writeDirectory(target) { directory ->
             DocumentUtils.writeJson(
                 directory.resolve("manifest.json"),
-                GraphManifest(id, recorded.entryPoint.toString(), condensed.mapIndexed { i, (_, weight) -> i.toString() to weight }.toMap())
+                GraphManifest(id, store.entryPoint.toString(), condensed.mapIndexed { i, (_, weight) -> i.toString() to weight }.toMap())
             )
 
-            val pool = ForkJoinPool(room)
+            val pool = ForkJoinPool(room(largest * EXPORTED_BYTES_PER_RECORD))
             try {
                 pool.submit {
                     condensed.indices.toList().parallelStream().forEach { i ->
@@ -265,8 +291,14 @@ private class Run(private val document: ConfigDocument, private val root: Path) 
         }
     }
 
+    private fun room(bytes: Long): Int =
+        (Runtime.getRuntime().maxMemory() / 2 / bytes.coerceAtLeast(1)).coerceIn(1, Runtime.getRuntime().availableProcessors().toLong()).toInt()
+
     private companion object {
-        /** About what the graph of a trace takes, along with what is needed to write it out. */
-        const val GRAPH_BYTES_PER_RECORD = 4000
+        const val MEMORY_PER_PROJECT = 1L shl 29
+
+        /** About what a trace and its graph take, and what they do along with what is needed to write one out. */
+        const val BYTES_PER_RECORD = 3000
+        const val EXPORTED_BYTES_PER_RECORD = 5000
     }
 }

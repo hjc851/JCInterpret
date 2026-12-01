@@ -38,6 +38,9 @@ object StackNil: ReferenceValue() {
     override fun label(): String {
         return "null"
     }
+
+    // There is only one, also once read from a file
+    private fun readResolve(): Any = StackNil
 //
 //    override fun <T, U> accept(visitor: StackValueVisitor<T, U>, arg: T): U {
 //        return visitor.visit(this, arg)

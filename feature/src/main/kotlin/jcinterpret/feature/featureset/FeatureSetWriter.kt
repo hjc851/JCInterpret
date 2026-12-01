@@ -2,6 +2,7 @@ package jcinterpret.feature.featureset
 
 import jcinterpret.feature.sanitise
 import jcinterpret.testconsole.features.featureset.FeatureSet
+import weka.core.Utils
 import java.io.BufferedWriter
 import java.io.PrintWriter
 
@@ -19,12 +20,12 @@ object FeatureSetWriter {
         println("\tWriting headers")
         fout.println("@RELATION plagiarismmetrics")
         fout.println()
-        fout.printf("@ATTRIBUTE id {%s}\n", ids.joinToString(","))
+        fout.printf("@ATTRIBUTE id {%s}\n", ids.joinToString(",") { Utils.quote(it) })
         featureNames.forEach { name ->
             val desc = fs.getDescriptor(name)
             fout.println("@ATTRIBUTE ${name.sanitise()} ${desc.descriptor()}")
         }
-        fout.printf("@ATTRIBUTE cls {%s}\n", classes.values.distinct().joinToString(","))
+        fout.printf("@ATTRIBUTE cls {%s}\n", classes.values.distinct().joinToString(",") { Utils.quote(it) })
         fout.println()
 
         println("\tWriting data")
@@ -34,7 +35,7 @@ object FeatureSetWriter {
             val pfs = fs.getFeatureSet(id)
             val features = pfs.features()
 
-            fout.append("{0 $id,")
+            fout.append("{0 ${Utils.quote(id)},")
 
             for (i in 0 until featureNames.count()) {
                 val fname = featureNames[i]
@@ -45,7 +46,7 @@ object FeatureSetWriter {
                 }
             }
 
-            fout.append("${featureNames.size+1} ${classes.getValue(id)}}")
+            fout.println("${featureNames.size+1} ${Utils.quote(classes.getValue(id))}}")
 
             fs.cacheFeatureSet(id)
         }

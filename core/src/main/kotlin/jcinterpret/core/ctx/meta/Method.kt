@@ -31,6 +31,13 @@ abstract class Method(val desc: MethodDescriptor) {
 
     abstract fun invoke(ctx: ExecutionContext, selfRef: ReferenceValue?, params: Array<StackValue>)
 
+    /** Calls a lambda expression or method reference if that is what the object is, or else does so opaquely. */
+    protected fun invokeFunction(ctx: ExecutionContext, selfRef: ReferenceValue?, params: Array<StackValue>) {
+        val self = selfRef?.let { ctx.heapArea.peek(it) }
+        if (self is FunctionObject && desc.isAbstract) Functions.invoke(ctx, self, sig, params)
+        else invokeOpaquely(ctx, selfRef, params)
+    }
+
     /** Records a call without following it, making up a result of the right type. */
     protected fun invokeOpaquely(ctx: ExecutionContext, selfRef: ReferenceValue?, params: Array<StackValue>) {
         val returnType = sig.methodSignature.typeSignature.returnType
@@ -114,18 +121,14 @@ class InterpretedConstructor(desc: MethodBindingMethodDescriptor, val decl: Meth
 class OpaqueMethod(desc: MethodDescriptor): Method(desc) {
     override val isProvided get() = false
 
-    override fun invoke(ctx: ExecutionContext, selfRef: ReferenceValue?, params: Array<StackValue>) {
-        val self = selfRef?.let { ctx.heapArea.peek(it) }
-        if (self is FunctionObject && desc.isAbstract) Functions.invoke(ctx, self, sig, params)
-        else invokeOpaquely(ctx, selfRef, params)
-    }
+    override fun invoke(ctx: ExecutionContext, selfRef: ReferenceValue?, params: Array<StackValue>) = invokeFunction(ctx, selfRef, params)
 }
 
 /** A method whose behaviour is built into the interpreter. Falls back to being opaque. */
 class IntrinsicMethod(desc: MethodDescriptor, val body: Intrinsic, override val isProvided: Boolean = false): Method(desc) {
 
     override fun invoke(ctx: ExecutionContext, selfRef: ReferenceValue?, params: Array<StackValue>) {
-        if (!body(ctx, selfRef, params)) invokeOpaquely(ctx, selfRef, params)
+        if (!body(ctx, selfRef, params)) invokeFunction(ctx, selfRef, params)
     }
 }
 

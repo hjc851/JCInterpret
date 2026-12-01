@@ -1,9 +1,8 @@
 package jcinterpret.feature.extractor
 
-import jcinterpret.core.trace.EntryPointExecutionTraces
-import jcinterpret.document.DocumentUtils
 import jcinterpret.graph.condition.ConditionalGraphBuilder
 import jcinterpret.graph.condition.RootBranchGraphNode
+import jcinterpret.pipeline.TraceStore
 import jcinterpret.testconsole.features.featureset.FeatureSet
 import jcinterpret.testconsole.features.featureset.NumericFeature
 import java.nio.file.Files
@@ -25,18 +24,17 @@ object ConditionalFeatureExtractor {
             println("\t$id")
 
             val traceSetFiles = Files.list(project)
-                .filter { !Files.isDirectory(it) && !Files.isHidden(it) }
+                .filter { TraceStore.isStore(it) }
                 .use { it.toList() }
 
             if (traceSetFiles.isEmpty())
                 Unit
 
             for (traceSetPath in traceSetFiles) {
-                val eptraces = DocumentUtils.readObject(traceSetPath, EntryPointExecutionTraces::class)
-                val epsig = eptraces.entryPoint.toString().replace("/", ".")
+                val (entryPoint, records) = TraceStore.open(traceSetPath).use { it.entryPoint to it.decisions() }
+                val epsig = entryPoint.toString().replace("/", ".")
                     .replace("\"", ".")
 
-                val records = eptraces.executionTraces.map { it.records }
                 val cgraph = ConditionalGraphBuilder.build(records)
 
                 val features = featuresForGraph(cgraph)

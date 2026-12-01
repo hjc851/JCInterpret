@@ -15,69 +15,74 @@ object IterativeGraphComparator {
 
     fun compare(lhs: Graph, rhs: Graph): Result {
         val kinds = Kinds()
-        return Comparator(PreparedGraph(lhs, kinds), PreparedGraph(rhs, kinds)).compare(lhs.getNodeSet<Node>().toList(), rhs.getNodeSet<Node>().toList())
+        val l = PreparedGraph(lhs, kinds)
+        val r = PreparedGraph(rhs, kinds)
+        return Result(similarity(l, r), overlap(l, r) / l.size.coerceAtLeast(1), overlap(l, r) / r.size.coerceAtLeast(1)) {
+            val lnodes = lhs.getNodeSet<Node>().toList()
+            val rnodes = rhs.getNodeSet<Node>().toList()
+            Mapper(l, r).map().map { (a, b) -> lnodes[a] to rnodes[b] }
+        }
     }
 
-    /** Whether the similarity is at least [threshold], which can often be told without all of the comparison. */
-    fun isSimilar(lhs: PreparedGraph, rhs: PreparedGraph, threshold: Double): Boolean = Comparator(lhs, rhs).isSimilar(threshold)
+    /**
+     * The similarity of graphs that were prepared with the same [Kinds], from 0 to 1. It is how much there is
+     * in both of them: of nodes, and of nodes along with their neighbours. The latter is where the structure
+     * of a graph comes in, and the former gives credit to what is the same in different surroundings.
+     */
+    fun similarity(lhs: PreparedGraph, rhs: PreparedGraph): Double =
+        if (lhs.size + rhs.size == 0) 1.0 else 2 * overlap(lhs, rhs) / (lhs.size + rhs.size)
 
-    class Result (
-        val unionSim: Double,
-        val nodeMappings: List<Pair<Node, Node>>,
-        val lrSim: Double,
-        val rlSim: Double,
-        val lDisjoint: Double,
-        val rDisjoint: Double
-    )
+    fun isSimilar(lhs: PreparedGraph, rhs: PreparedGraph, threshold: Double): Boolean {
+        // As much as there can be, if all of the smaller is in the larger
+        if (2.0 * minOf(lhs.size, rhs.size) < threshold * (lhs.size + rhs.size)) return false
+        return similarity(lhs, rhs) >= threshold
+    }
 
-    private class Comparator(private val l: PreparedGraph, private val r: PreparedGraph) {
+    private fun overlap(lhs: PreparedGraph, rhs: PreparedGraph): Double =
+        (common(lhs.kinds, rhs.kinds) + common(lhs.neighbourhoods, rhs.neighbourhoods)) / 2.0
+
+    /** How many elements lists that are in order have in common. */
+    private fun common(l: IntArray, r: IntArray): Int {
+        var i = 0
+        var k = 0
+        var count = 0
+        while (i < l.size && k < r.size) {
+            if (l[i] == r[k]) { count++; i++; k++ }
+            else if (l[i] < r[k]) i++
+            else k++
+        }
+        return count
+    }
+
+    /** [lrSim] is how much of the left is in the right, and [rlSim] the other way around. */
+    class Result (val unionSim: Double, val lrSim: Double, val rlSim: Double, mapping: () -> List<Pair<Node, Node>>) {
+        val lDisjoint get() = 1 - lrSim
+        val rDisjoint get() = 1 - rlSim
+
+        /** Which nodes correspond. Takes longer than everything else, so is only found if asked for. */
+        val nodeMappings: List<Pair<Node, Node>> by lazy(mapping)
+    }
+
+    /** How many pairs of operations there can be for them to be assigned optimally, the time for which grows with the cube of it. */
+    internal var exactLimit = 250_000L
+
+    private const val MAX_SHARED = 6
+
+    private class Mapper(private val l: PreparedGraph, private val r: PreparedGraph) {
         private val lMapped = BitSet(l.size)
         private val rMapped = BitSet(r.size)
         private val mappings = mutableListOf<Long>()
         private var lastMapped = mutableListOf<Long>()
 
-        private val similarity get() = 2 * mappings.size / (0.0 + l.size + r.size).coerceAtLeast(1.0)
-
-        fun compare(lnodes: List<Node>, rnodes: List<Node>): Result {
-            mapBySurroundings()
-            mapTheRest()
-
-            val lcount = l.size.toDouble().coerceAtLeast(1.0)
-            val rcount = r.size.toDouble().coerceAtLeast(1.0)
-            val mapped = mappings.size
-
-            return Result (
-                similarity,
-                mappings.map { lnodes[left(it)] to rnodes[right(it)] },
-                mapped / lcount, mapped / rcount,
-                (l.size - mapped) / lcount, (r.size - mapped) / rcount
-            )
-        }
-
-        fun isSimilar(threshold: Double): Boolean {
-            if (2 * minOf(l.size, r.size) / (0.0 + l.size + r.size).coerceAtLeast(1.0) < threshold) return false
-            // What is mapped stays so, such that the similarity only ever increases
-            mapIdentical()
-            if (similarity >= threshold) return true
-            mapOperations()
-            if (similarity >= threshold) return true
-            spread()
-            if (similarity >= threshold) return true
-            mapTheRest()
-            return similarity >= threshold
-        }
-
-        /** Starts from operations, by how much of what surrounds them is alike. */
-        private fun mapBySurroundings() {
+        fun map(): List<Pair<Int, Int>> {
+            // Start from operations, by how much of what surrounds them is alike
             mapIdentical()
             mapOperations()
             spread()
-        }
-
-        /** Pairs up what is left without regard to its surroundings, and continues from there. */
-        private fun mapTheRest() {
+            // Pair up what is left without regard to its surroundings, and continue from there
             mapRemaining()
             spread()
+            return mappings.map { left(it) to right(it) }
         }
 
         private fun pair(a: Int, b: Int) = (a.toLong() shl 32) or b.toLong()
@@ -91,19 +96,7 @@ object IterativeGraphComparator {
             lastMapped.add(pair(a, b))
         }
 
-        /** Nodes of the same kind match, but also some of others. */
-        private fun matches(a: Int, b: Int): Boolean {
-            val lkind = l.kind[a]
-            val rkind = r.kind[b]
-            if (lkind == rkind) return true
-            if (kindsMatch(lkind, rkind)) return true
-            return l.composition[a] != -1 && r.composition[b] != -1 && l.kinds[lkind].category == r.kinds[rkind].category &&
-                kindsMatch(l.composition[a], r.composition[b])
-        }
-
-        private fun kindsMatch(a: Int, b: Int) = a == b || matching.getOrPut(pair(a, b)) { l.kinds[a].matches(r.kinds[b]) }
-
-        private val matching = HashMap<Long, Boolean>()
+        private fun matches(a: Int, b: Int) = l.kind[a] == r.kind[b]
 
         /**
          * Pairs operations whose surroundings are the same. It costs nothing to do this before looking at
@@ -122,33 +115,71 @@ object IterativeGraphComparator {
 
             for ((operation, group) in lefts) {
                 val candidates = others[operation] ?: continue
-                SparseAssignment.minimise(group.toIntArray(), candidates.toIntArray()) { a, b -> 1.0 - similarity(a, b) }.forEach { map(it.left, it.right) }
+                if (group.size.toLong() * candidates.size <= exactLimit)
+                    SparseAssignment.minimise(group.toIntArray(), candidates.toIntArray()) { a, b -> 1.0 - similarity(a, b) }.forEach { map(it.left, it.right) }
+                else mapBySharedEdges(group, candidates)
+            }
+        }
+
+        /**
+         * Pairs operations that have the most edges in common first, which is nearly as good as an optimal
+         * assignment, but for which there need not be time and space for every pair of them.
+         */
+        private fun mapBySharedEdges(lefts: List<Int>, rights: List<Int>) {
+            val most = lefts.maxOf { l.start[it + 1] - l.start[it] }.coerceAtMost(MAX_SHARED)
+            for (shared in most downTo 1) {
+                val waiting = HashMap<Key, kotlin.collections.ArrayDeque<Int>>()
+                for (b in rights) if (!rMapped[b]) subsets(r, b, shared) { key -> waiting.getOrPut(key) { kotlin.collections.ArrayDeque() }.addLast(b); true }
+
+                for (a in lefts) if (!lMapped[a]) subsets(l, a, shared) { key ->
+                    val queue = waiting[key]
+                    // An operation waits for all of the edges that it could share
+                    while (queue != null && queue.isNotEmpty() && rMapped[queue.first()]) queue.removeFirst()
+                    val b = queue?.removeFirstOrNull()
+                    if (b != null) map(a, b)
+                    b == null
+                }
+            }
+        }
+
+        private class Key(private val edges: LongArray) {
+            private val hash = edges.contentHashCode()
+            override fun hashCode() = hash
+            override fun equals(other: Any?) = other is Key && edges.contentEquals(other.edges)
+        }
+
+        /** The ways to choose [count] edges of an operation, until [action] says to stop. Of many edges, only neighbouring ones are chosen. */
+        private fun subsets(graph: PreparedGraph, node: Int, count: Int, action: (Key) -> Boolean) {
+            val start = graph.start[node]
+            val size = graph.start[node + 1] - start
+            if (size < count) return
+            if (size > MAX_SHARED) {
+                for (i in 0..size - count) if (!action(Key(LongArray(count) { graph.around[start + i + it] }))) return
+                return
+            }
+            for (set in 0 until (1 shl size)) if (Integer.bitCount(set) == count) {
+                val chosen = LongArray(count)
+                var k = 0
+                for (i in 0 until size) if (set shr i and 1 == 1) chosen[k++] = graph.around[start + i]
+                if (!action(Key(chosen))) return
             }
         }
 
         /** The proportion of the edges of two nodes that lead, in the same direction, to nodes that match. */
         private fun similarity(a: Int, b: Int): Double {
-            val edges = l.start[a + 1] - l.start[a]
-            val others = r.start[b + 1] - r.start[b]
-            if (edges == 0 && others == 0) return 1.0
-            if (edges == 0 || others == 0) return 0.0
+            val most = max(l.start[a + 1] - l.start[a], r.start[b + 1] - r.start[b])
+            if (most == 0) return 1.0
 
-            val found = IntArray(others)
-            var any = false
-            val neighbours = List(edges) { i ->
-                val e = l.start[a] + i
-                var count = 0
-                for (k in 0 until others) {
-                    val o = r.start[b] + k
-                    if (l.edge[e] != -1 && l.edge[e] == r.edge[o] && matches(l.opposite[e], r.opposite[o])) found[count++] = k
-                }
-                if (count > 0) any = true
-                found.copyOf(count)
+            var i = l.start[a]
+            var k = r.start[b]
+            var matched = 0
+            while (i < l.start[a + 1] && k < r.start[b + 1]) {
+                val order = l.around[i].compareTo(r.around[k])
+                if (order == 0) matched++
+                if (order <= 0) i++
+                if (order >= 0) k++
             }
-            if (!any) return 0.0
-
-            val matched = SparseAssignment.maximise(neighbours, others).count { it != -1 }
-            return matched.toDouble() / max(edges, others)
+            return matched.toDouble() / most
         }
 
         /** Maps the neighbours of mapped nodes to each other, until there are none. */
@@ -163,7 +194,7 @@ object IterativeGraphComparator {
                     val b = right(pair)
                     // Of neighbours that were reached through a different edge, none can be mapped
                     for (e in l.start[a] until l.start[a + 1]) {
-                        if (lMapped[l.opposite[e]] || l.edge[e] == -1) continue
+                        if (lMapped[l.opposite[e]]) continue
                         for (o in r.start[b] until r.start[b + 1])
                             if (l.edge[e] == r.edge[o] && !rMapped[r.opposite[o]] && matches(l.opposite[e], r.opposite[o]))
                                 found.add(pair(l.opposite[e], r.opposite[o]))
@@ -174,19 +205,9 @@ object IterativeGraphComparator {
         }
 
         private fun mapRemaining() {
-            val remaining = (0 until r.size).filter { !rMapped[it] }
-            val matching = IntArray(remaining.size)
-            // Nodes of a kind have the same candidates, unless what they are made of is compared as well
-            val known = HashMap<Int, IntArray>()
-
-            mapMost((0 until l.size).filter { !lMapped[it] }.associateWith { a ->
-                fun find(): IntArray {
-                    var count = 0
-                    for (b in remaining) if (matches(a, b)) matching[count++] = b
-                    return matching.copyOf(count)
-                }
-                if (!l.kinds[l.kind[a]].isObject) known.getOrPut(l.kind[a]) { find() } else find()
-            })
+            val remaining = HashMap<Int, kotlin.collections.ArrayDeque<Int>>()
+            for (b in 0 until r.size) if (!rMapped[b]) remaining.getOrPut(r.kind[b]) { kotlin.collections.ArrayDeque() }.addLast(b)
+            for (a in 0 until l.size) if (!lMapped[a]) remaining[l.kind[a]]?.removeFirstOrNull()?.let { map(a, it) }
         }
 
         /** Maps as many nodes as possible, given what each can be mapped to. */
@@ -195,15 +216,13 @@ object IterativeGraphComparator {
             val position = IntArray(r.size) { -1 }
             val rights = IntArray(r.size)
             var count = 0
-            // Candidates that are shared are only translated once
-            val translated = java.util.IdentityHashMap<IntArray, IntArray>()
             val neighbours = lefts.map { a ->
                 val others = candidates.getValue(a)
-                translated.getOrPut(others) { IntArray(others.size) { i ->
+                IntArray(others.size) { i ->
                     val b = others[i]
                     if (position[b] == -1) { position[b] = count; rights[count++] = b }
                     position[b]
-                } }
+                }
             }
 
             SparseAssignment.maximise(neighbours, count).forEachIndexed { i, b ->
