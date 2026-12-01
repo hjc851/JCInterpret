@@ -80,6 +80,8 @@ decoded once for all paths. As values are told apart by identity, decoded instru
 - Iterating does not notice that a collection was changed meanwhile.
 - Threads, `monitorenter` and assertions have no effect.
 - Loops, recursion, instructions and paths are limited. Paths cut short contain a `Truncated` record.
+- What is not supported, or cannot be resolved, ends the path that gets to it with a `Truncated` record. An entry
+  point only fails if that is so of all of its paths.
 - Source up to Java 25 is supported, other than preview features. The language level is that of `jdkHome`,
   unless `languageLevel` says otherwise. From Java 25, instance `main` methods are entry points.
 - `module-info.java` is parsed, but modules do not restrict what can be accessed.
@@ -87,20 +89,23 @@ decoded once for all paths. As values are told apart by identity, decoded instru
 
 ## Evaluation
 
-Of `b156cbd`, with `maxLoopExecutions` 3, `maxPaths` 200 and `maxRecursiveCalls` 2. AUC is how often a copy scores
+Of `7aa2902`, with `maxLoopExecutions` 3, `maxPaths` 200 and `maxRecursiveCalls` 2. AUC is how often a copy scores
 higher than a pair that is not one. Tokens are the plain alternative: sequences of 5, without names and literals.
 
 | Data | Programs run | Copies / others | AUC | Tokens |
 |---|---|---|---|---|
 | [IR-Plag](https://github.com/oscarkarnalim/sourcecodeplagiarismdataset) (Apache-2.0), exercises | 467 of 467 | 355 / 105 | 0.849 | 0.687 |
-| [Criminal Minds](https://zenodo.org/records/19115559) (CC BY 4.0), disguised by students | 36 of 45 | 26 / 253 | 0.993 | 0.975 |
-| The same, with its package names repaired | 42 of 45 | 32 / 333 | 0.994 | 0.982 |
-| [ConPlag](https://zenodo.org/records/7332790) (CC BY 4.0), contests, as submitted | 984 of 985 | 251 / 659 | 0.765 | 0.799 |
+| [Criminal Minds](https://zenodo.org/records/19115559) (CC BY 4.0), disguised by students | 37 of 45 | 27 / 261 | 0.993 | 0.975 |
+| The same, with its package names repaired | 43 of 45 | 33 / 342 | 0.994 | 0.982 |
+| [ConPlag](https://zenodo.org/records/7332790) (CC BY 4.0), contests, as submitted | 985 of 985 | 251 / 660 | 0.765 | 0.799 |
 
-Those that were not run do not compile, other than one that calls a method the JDK no longer has. What is better
-than tokens beyond doubt is IR-Plag (95% interval of the difference 0.070 to 0.273). It is not decided for Criminal
-Minds (0.000 to 0.033) or ConPlag (-0.076 to 0.002, so likely worse). JPlag has an AUC of 0.965 on the repaired
-Criminal Minds, by the scores that are published with it.
+Those that were not run do not compile. One of each of the latter two only ran in part, as some of its paths get to
+something that is not resolved. The package names of Criminal Minds were only partly anonymised, which is repaired
+by replacing `edu.kit.kastel` with `edu.uni1.group` throughout.
+
+What is better than tokens beyond doubt is IR-Plag (95% interval of the difference 0.065 to 0.285). It is not decided
+for the repaired Criminal Minds (0.000 to 0.025) or ConPlag (-0.081 to 0.004, so likely worse). JPlag has an AUC of 0.966
+on the repaired Criminal Minds, by the scores that are published with it.
 
 By a fixed similarity of 0.55, and by `standOut` from 3.5. There is one copy at a time among the independent
 solutions, other than for ConPlag, where all there are for a problem are compared:
