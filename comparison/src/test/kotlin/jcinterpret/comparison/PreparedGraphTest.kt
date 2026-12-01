@@ -108,6 +108,43 @@ class PreparedGraphTest {
         }
     }
 
+    /** Operations that all use one value, of which some differ between graphs. */
+    private fun operations(alike: Int, different: Int, other: Operator) = MultiGraph("g").apply {
+        addNode<Node>("v").apply { setAttribute(NODETYPE, NodeType.VALUE); setAttribute(VALUE, StackInt(7)) }
+        for (i in 0 until alike + different) {
+            addNode<Node>("o$i").apply { setAttribute(NODETYPE, NodeType.OPERATOR); setAttribute(OPERATOR, if (i < alike) BinaryOperator.ADD else other) }
+            addEdge<Edge>("e$i", "v", "o$i", true).setAttribute(EDGETYPE, EdgeType.TRANSFORMATION)
+        }
+    }
+
+    /** Where much is the same, but not enough. */
+    @Test
+    fun `what is found first does not decide by itself`() {
+        for (alike in 0..9) {
+            val l = operations(alike, 9 - alike, BinaryOperator.SUB)
+            val r = operations(alike, 9 - alike, BinaryOperator.MUL)
+            assertEquals((alike + 1) / 10.0, IterativeGraphComparator.compare(l, r).unionSim, 1e-9)
+            for (threshold in 1..10) {
+                val kinds = Kinds()
+                assertEquals(alike + 1 >= threshold, IterativeGraphComparator.isSimilar(PreparedGraph(l, kinds), PreparedGraph(r, kinds), threshold / 10.0), "$alike $threshold")
+            }
+        }
+    }
+
+    /** As the scope of a call in one program may be what is passed to it in another. */
+    @Test
+    fun `a scope matches a parameter`() {
+        fun graph(vararg calls: Pair<Int, EdgeType>) = MultiGraph("g").apply {
+            calls.forEachIndexed { i, (value, type) ->
+                addNode<Node>("c$i").apply { setAttribute(NODETYPE, NodeType.METHODCALL); setAttribute(METHODSIGNATURE, SignatureParser("LA;m()V").parseQualifiedMethodSignature()) }
+                addNode<Node>("v$i").apply { setAttribute(NODETYPE, NodeType.VALUE); setAttribute(VALUE, StackInt(value)) }
+                addEdge<Edge>("e$i", "v$i", "c$i", true).setAttribute(EDGETYPE, type)
+            }
+        }
+        val mapped = IterativeGraphComparator.compare(graph(5 to EdgeType.SCOPE), graph(7 to EdgeType.SCOPE, 5 to EdgeType.PARAMETER)).nodeMappings
+        assertEquals("c1", mapped.single { it.first.id == "c0" }.second.id)
+    }
+
     @Test
     fun `very deep values can be prepared`() {
         var deep: StackValue = x
