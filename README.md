@@ -85,6 +85,41 @@ decoded once for all paths. As values are told apart by identity, decoded instru
 - `module-info.java` is parsed, but modules do not restrict what can be accessed.
 - A dynamic constant of a class file that code of the program computes is not supported.
 
+## Evaluation
+
+Of `b156cbd`, with `maxLoopExecutions` 3, `maxPaths` 200 and `maxRecursiveCalls` 2. AUC is how often a copy scores
+higher than a pair that is not one. Tokens are the plain alternative: sequences of 5, without names and literals.
+
+| Data | Programs run | Copies / others | AUC | Tokens |
+|---|---|---|---|---|
+| [IR-Plag](https://github.com/oscarkarnalim/sourcecodeplagiarismdataset) (Apache-2.0), exercises | 467 of 467 | 355 / 105 | 0.849 | 0.687 |
+| [Criminal Minds](https://zenodo.org/records/19115559) (CC BY 4.0), disguised by students | 36 of 45 | 26 / 253 | 0.993 | 0.975 |
+| The same, with its package names repaired | 42 of 45 | 32 / 333 | 0.994 | 0.982 |
+| [ConPlag](https://zenodo.org/records/7332790) (CC BY 4.0), contests, as submitted | 984 of 985 | 251 / 659 | 0.765 | 0.799 |
+
+Those that were not run do not compile, other than one that calls a method the JDK no longer has. What is better
+than tokens beyond doubt is IR-Plag (95% interval of the difference 0.070 to 0.273). It is not decided for Criminal
+Minds (0.000 to 0.033) or ConPlag (-0.076 to 0.002, so likely worse). JPlag has an AUC of 0.965 on the repaired
+Criminal Minds, by the scores that are published with it.
+
+By a fixed similarity of 0.55, and by `standOut` from 3.5. There is one copy at a time among the independent
+solutions, other than for ConPlag, where all there are for a problem are compared:
+
+| Data | 0.55 catches / flags others | `unusual` catches / flags others |
+|---|---|---|
+| IR-Plag | 93% / 61% | 33% / 3.0% |
+| Criminal Minds, repaired | 88% / 2.2% | 97% / 2.2% |
+| ConPlag | 76% / 46% | 29% / 2.7% |
+
+So what is `unusual` is rarely wrong, but much is missed. Of the 7 exercises of IR-Plag there are 4 of which no copies
+are found at all, as independent solutions to them are as alike as the copies. Scores rank pairs to be looked at, and
+are no proof of copying.
+
+- These are not results on unseen data. ConPlag is what led to arrays being forgotten and to how paths are chosen,
+  and scores for all three had been seen before `standOut` was designed, the limit of which was not fitted to them.
+- Criminal Minds is small, and one of 45 pairs is 2.2%.
+- Of ConPlag, most programs have more than 200 paths, and 60% of all paths are cut short by a limit.
+
 ## Tests
 
     ./gradlew build
