@@ -47,6 +47,10 @@ reached; `BytecodeExecutionFrame` executes class files; `SyntheticExecutionFrame
 loads classes. Instructions are shared between paths, so must be immutable. One that needs a class to be
 loaded throws a `RetryFault` before taking operands, and is executed again afterwards.
 
+Forks share the records made before them, and method tables are shared by all paths. Graphs are large, so
+the pipeline builds them as needed and compares `PreparedGraph`s, which are small and do not refer to them.
+How many are built at a time depends on the size of the heap.
+
 ## Limits
 
 - There is no solver. A path knows the conditions it decided and no more, so may be infeasible.
@@ -58,7 +62,7 @@ loaded throws a `RetryFault` before taking operands, and is executed again after
 - Source up to Java 25 is supported, other than preview features. The language level is that of `jdkHome`,
   unless `languageLevel` says otherwise. From Java 25, instance `main` methods are entry points.
 - `module-info.java` is parsed, but modules do not restrict what can be accessed.
-- `new` of an anonymous class with an explicit outer instance is not supported in source.
+- A dynamic constant of a class file that code of the program computes is not supported.
 
 ## Tests
 
@@ -66,4 +70,5 @@ loaded throws a `RetryFault` before taking operands, and is executed again after
 
 Most are programs that are run by the interpreter, as source and as bytecode, and by the JVM. Symbolic
 ones check that each input satisfies exactly one path, which ends as the JVM does. `RandomProgramTest`
-generates programs. Known failures are tagged, and fail once they pass.
+generates programs. `OpcodeCoverageTest` and `SourceCoverageTest` have every opcode, operator and kind of
+syntax, and fail if one is missing. Known failures are tagged, and fail once they pass.

@@ -46,4 +46,5 @@ dependencies {
     implementation 'com.opencsv:opencsv:5.4'
 
     testImplementation project(':testkit')
+    testImplementation 'org.ow2.asm:asm:9.10.1'
 }

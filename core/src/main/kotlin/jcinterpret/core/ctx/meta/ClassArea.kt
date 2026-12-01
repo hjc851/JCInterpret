@@ -45,6 +45,11 @@ class ClassArea (
             staticFields[field.name] = Field(field.name, field.type, constant ?: ctx.descriptorLibrary.getDescriptor(field.type).defaultValue)
         }
 
+        val methods = ctx.interpreter.methodTables.getOrPut(cls.signature) { methodTable(ctx, cls) }
+        classes[cls.signature.toString()] = ClassType(this, cls, staticFields, methods, !project)
+    }
+
+    private fun methodTable(ctx: ExecutionContext, cls: ClassTypeDescriptor): MethodTable {
         val (static, virtual) = cls.methods.values.map { MethodFactory.build(ctx, it) }.partition { it.desc.isStatic }
 
         val virtualMethods = virtual.associateBy { it.desc.signature.toString() }.toMutableMap()
@@ -52,9 +57,7 @@ class ClassArea (
             for (overridden in (method.desc as? MethodBindingMethodDescriptor)?.overridden.orEmpty())
                 virtualMethods.putIfAbsent(overridden, method)
 
-        classes[cls.signature.toString()] = ClassType (
-            this, cls, staticFields, static.associateBy { it.desc.signature.toString() }.toMutableMap(), virtualMethods, !project
-        )
+        return MethodTable(static.associateBy { it.desc.signature.toString() }, virtualMethods)
     }
 
     /** Arranges for static initialisers to be run, before the current instruction is retried. */

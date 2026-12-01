@@ -15,16 +15,16 @@ abstract class Signature : Serializable
 
 @JsonTypeInfo(use=JsonTypeInfo.Id.CLASS, include=JsonTypeInfo.As.PROPERTY, property="@class")
 data class QualifiedMethodSignature(val declaringClassSignature: ClassTypeSignature, val methodSignature: MethodSignature) : Signature() {
-    override fun toString(): String {
-        return "$declaringClassSignature$methodSignature"
-    }
+    @Transient private var text: String? = null
+
+    override fun toString(): String = text ?: "$declaringClassSignature$methodSignature".also { text = it }
 }
 
 @JsonTypeInfo(use=JsonTypeInfo.Id.CLASS, include=JsonTypeInfo.As.PROPERTY, property="@class")
 data class MethodSignature(val name: String, val typeSignature: MethodTypeSignature) : Signature() {
-    override fun toString(): String {
-        return "$name$typeSignature"
-    }
+    @Transient private var text: String? = null
+
+    override fun toString(): String = text ?: "$name$typeSignature".also { text = it }
 }
 
 @JsonTypeInfo(use=JsonTypeInfo.Id.CLASS, include=JsonTypeInfo.As.PROPERTY, property="@class")
@@ -86,16 +86,16 @@ data class ClassTypeSignature(val className: String) : ReferenceTypeSignature() 
             throw IllegalArgumentException("Invalid class name format")
     }
 
-    override fun toString(): String {
-        return "L$className;"
-    }
+    @Transient private var text: String? = null
+
+    override fun toString(): String = text ?: "L$className;".also { text = it }
 }
 
 @JsonTypeInfo(use=JsonTypeInfo.Id.CLASS, include=JsonTypeInfo.As.PROPERTY, property="@class")
 data class ArrayTypeSignature(val componentType: TypeSignature) : ReferenceTypeSignature() {
-    override fun toString(): String {
-        return "[$componentType"
-    }
+    @Transient private var text: String? = null
+
+    override fun toString(): String = text ?: "[$componentType".also { text = it }
 }
 
 @JsonTypeInfo(use=JsonTypeInfo.Id.CLASS, include=JsonTypeInfo.As.PROPERTY, property="@class")

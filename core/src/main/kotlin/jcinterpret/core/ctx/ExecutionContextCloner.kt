@@ -16,7 +16,7 @@ import java.util.*
 
 object ExecutionContextCloner {
     fun clone(oldCtx: ExecutionContext): ExecutionContext {
-        val records = oldCtx.records.toMutableList()
+        val records = oldCtx.records.fork()
         val descriptorLibrary = oldCtx.descriptorLibrary
         val sourceList = oldCtx.sourceLibrary
         val heapArea = clone(oldCtx.heapArea)
@@ -53,9 +53,7 @@ object ExecutionContextCloner {
                 ConcreteObject (
                     value.id,
                     value.type as ClassTypeSignature,
-                    value.fields.map {
-                        it.key to Field(it.value.name, it.value.type, it.value.value)
-                    }.toMap().toMutableMap()
+                    value.fields.mapValuesTo(LinkedHashMap()) { it.value.copy() }
                 )
             }
 
@@ -75,9 +73,7 @@ object ExecutionContextCloner {
                 SymbolicObject (
                     value.id,
                     value.type as ClassTypeSignature,
-                    value.fields.map {
-                        it.key to Field(it.value.name, it.value.type, it.value.value)
-                    }.toMap().toMutableMap()
+                    value.fields.mapValuesTo(LinkedHashMap()) { it.value.copy() }
                 )
             }
 
@@ -93,32 +89,8 @@ object ExecutionContextCloner {
                 )
             }
 
-            BoxedStackValueObject::class.java -> {
-                (value as BoxedStackValueObject)
-                BoxedStackValueObject (
-                    value.id,
-                    value.type as ClassTypeSignature,
-                    value.value
-                )
-            }
-
-            BoxedStringObject::class.java -> {
-                (value as BoxedStringObject)
-                BoxedStringObject (
-                    value.id,
-                    value.type as ClassTypeSignature,
-                    value.value
-                )
-            }
-
-            ClassObject::class.java -> {
-                (value as ClassObject)
-                ClassObject (
-                    value.id,
-                    value.type as ClassTypeSignature,
-                    value.value
-                )
-            }
+            // These never change. What is found out about one replaces it
+            BoxedStackValueObject::class.java, BoxedStringObject::class.java, ClassObject::class.java -> value
 
             else -> throw IllegalArgumentException("Unknown heap value tyoe ${value.javaClass}")
         }
@@ -135,12 +107,8 @@ object ExecutionContextCloner {
     }
 
     fun clone(ct: ClassType, ca: ClassArea): ClassType {
-        val desc = ct.descriptor
-        val staticFields = ct.staticFields.map { it.key to it.value.copy() }.toMap().toMutableMap()
-        val staticMethods = ct.staticMethods.toMutableMap()
-        val virtualMethods = ct.virtualMethods.toMutableMap()
-
-        return ClassType(ca, desc, staticFields, staticMethods, virtualMethods, ct.initialised)
+        val staticFields = ct.staticFields.mapValuesTo(LinkedHashMap()) { it.value.copy() }
+        return ClassType(ca, ct.descriptor, staticFields, ct.methods, ct.initialised)
     }
 
     fun clone(oldFrames: Stack<ExecutionFrame>): Stack<ExecutionFrame> {
@@ -196,7 +164,7 @@ object ExecutionContextCloner {
     fun clone(oldScope: Locals.Scope, parent: Locals.Scope?): Locals.Scope {
         val scope = Locals.Scope(
                 parent,
-                oldScope.storage.map { it.key to Locals.Scope.Local(it.value.name, it.value.type, it.value.value) }.toMap().toMutableMap()
+                oldScope.storage.mapValuesTo(HashMap()) { it.value.copy() }
         )
         return scope
     }

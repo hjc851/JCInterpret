@@ -8,15 +8,23 @@ import jcinterpret.signature.ClassTypeSignature
 import jcinterpret.signature.MethodSignature
 import jcinterpret.signature.TypeSignature
 
+/** The methods that a class declares, which are the same on every path. */
+class MethodTable(val static: Map<String, Method>, val virtual: Map<String, Method>)
+
 class ClassType(
     val classArea: ClassArea,
     val descriptor: ClassTypeDescriptor,
     val staticFields: MutableMap<String, Field>,
-    val staticMethods: MutableMap<String, Method>,
-    val virtualMethods: MutableMap<String, Method>,
+    val methods: MethodTable,
     /** Whether static initialisers have been run, or at least started. */
     var initialised: Boolean
 ) {
+    val staticMethods get() = methods.static
+    val virtualMethods get() = methods.virtual
+
+    // What was found before. A class can only be searched once those it extends are loaded, so this does not change
+    private val resolved = HashMap<String, Method>()
+
     /** Those of a library class are created when first used. */
     fun getStaticField(ctx: ExecutionContext, name: String, fieldType: TypeSignature): Field = staticFields.getOrPut(name) {
         val value = ctx.heapArea.allocateSymbolic(ctx, fieldType, mayBeNull = false)
@@ -37,7 +45,10 @@ class ClassType(
     fun resolveVirtualMethod(sig: MethodSignature): Method = resolveSpecialMethod(sig)
 
     /** Superclasses come before interfaces, and an interface method with a body before one without. */
-    fun tryResolveVirtualMethod(sig: MethodSignature): Method? {
+    fun tryResolveVirtualMethod(sig: MethodSignature): Method? =
+        resolved[sig.toString()] ?: findVirtualMethod(sig)?.also { resolved[sig.toString()] = it }
+
+    private fun findVirtualMethod(sig: MethodSignature): Method? {
         val key = sig.toString()
         val classes = generateSequence(this) { it.superclass }.toList()
         val declared = classes.firstNotNullOfOrNull { it.virtualMethods[key] }

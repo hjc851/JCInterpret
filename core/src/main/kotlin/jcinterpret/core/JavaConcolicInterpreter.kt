@@ -2,11 +2,15 @@ package jcinterpret.core
 
 import jcinterpret.core.ctx.ExecutionContext
 import jcinterpret.core.ctx.ExecutionContextCloner
+import jcinterpret.core.ctx.meta.MethodTable
 import jcinterpret.core.trace.ExecutionTrace
+import jcinterpret.signature.ClassTypeSignature
 
 class JavaConcolicInterpreter internal constructor () {
     private val pending = ArrayDeque<ExecutionContext>()
     private var paths = 0
+
+    internal val methodTables = HashMap<ClassTypeSignature, MethodTable>()
 
     /** Whether there were more paths than [ExecutionConfig.maxPaths], so that some are missing. */
     var budgetExhausted = false

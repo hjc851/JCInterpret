@@ -119,7 +119,10 @@ object ASTDecoder {
                     listOf(decode_expr(expression), perform("outer instance") { c, f ->
                         val scope = f.pop() as ReferenceValue
                         c.heapArea.dereference(scope)
-                        (c.heapArea.peek(f.self!!) as? ObjectType)?.let { Construction.bindOuter(c, it, type, scope) }
+                        (c.heapArea.peek(f.self!!) as? ObjectType)?.let {
+                            Construction.bindOuter(c, it, type, scope)
+                            Construction.bindSuperOuters(c, it, type)
+                        }
                     })
                 }.orEmpty()
                 frame.run(outer + self(node) + arguments(constructor, node.arguments()) + invoke_special(constructor.qualifiedSignature()))
@@ -587,9 +590,9 @@ object ASTDecoder {
         val scope = listOfNotNull(node.expression?.let { decode_expr(it) })
 
         if (body != null) {
-            if (node.expression != null) unsupported(node, "An anonymous class with an explicit outer instance")
             // Constructing leaves the object, whose initialisers run last, on the stack
-            frame.run(listOf(obj_allocate(body, node, false), dup) + Construction.anonymous(body, constructor, node.arguments().map { it as Expression }))
+            frame.run(scope + obj_allocate(body, node, node.expression != null) + dup +
+                Construction.anonymous(body, constructor, node.arguments().map { it as Expression }))
             return
         }
 

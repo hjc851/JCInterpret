@@ -35,17 +35,8 @@ class SignatureParser(val str: String) {
 
     fun parseTypeSignature(): TypeSignature {
         return when (peek()) {
-            in arrayOf(
-                'Z', 'z',
-                'B', 'b',
-                'C', 'c',
-                'S', 's',
-                'I', 'i',
-                'J', 'j',
-                'F', 'f',
-                'D', 'd',
-                'V', 'v'
-            ) -> parsePrimitiveTypeSignature()
+            'Z', 'z', 'B', 'b', 'C', 'c', 'S', 's', 'I', 'i', 'J', 'j', 'F', 'f', 'D', 'd', 'V', 'v'
+                -> parsePrimitiveTypeSignature()
 
             else -> parseReferenceTypeSignature()
         }
@@ -82,13 +73,12 @@ class SignatureParser(val str: String) {
 
     fun parseClassTypeSignature(): ClassTypeSignature {
         consume('L')
-        val name = StringBuilder()
-        while (peek() != ';') {
-            name.append(consume())
-        }
-        consume(';')
+        val end = str.indexOf(';', idx)
+        if (end == -1) throw IllegalStateException("$str is not a signature")
+        val name = str.substring(idx, end)
+        idx = end + 1
 
-        return ClassTypeSignature(name.toString())
+        return ClassTypeSignature(name)
     }
 
     fun parseArrayTypeSignature(): ArrayTypeSignature {

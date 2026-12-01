@@ -16,6 +16,7 @@ import jcinterpret.core.memory.stack.ReferenceValue
 import jcinterpret.core.memory.stack.StackValue
 import jcinterpret.core.source.SourceLibrary
 import jcinterpret.core.trace.ExecutionTrace
+import jcinterpret.core.trace.RecordList
 import jcinterpret.core.trace.TraceRecord
 import jcinterpret.signature.ClassTypeSignature
 import jcinterpret.signature.QualifiedMethodSignature
@@ -24,7 +25,7 @@ import java.util.*
 class ExecutionContext (
     val executionMode: JavaConcolicInterpreterFactory.ExecutionMode,
     val interpreter: JavaConcolicInterpreter,
-    val records: MutableList<TraceRecord>,
+    val records: RecordList,
     val descriptorLibrary: DescriptorLibrary,
     val sourceLibrary: SourceLibrary,
     val bytecodeLibrary: BytecodeLibrary,
@@ -89,7 +90,7 @@ class ExecutionContext (
         }
 
         if (config.loggingEnabled) println("TERMINATE")
-        return ExecutionTrace(records, heapArea)
+        return ExecutionTrace(records.seal(), heapArea)
     }
 
     /** Leaves frames until one of them handles the exception. */

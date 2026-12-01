@@ -3,8 +3,25 @@ package jcinterpret.core.descriptors
 import jcinterpret.signature.*
 import org.eclipse.jdt.core.dom.IMethodBinding
 import org.eclipse.jdt.core.dom.ITypeBinding
+import java.util.WeakHashMap
+
+/**
+ * The signatures of bindings, which are asked for with almost every instruction. Bindings belong to a
+ * parse, so are not kept from being collected, and each thread has its own so as not to wait for others.
+ */
+private class SignatureCache {
+    val types = WeakHashMap<ITypeBinding, TypeSignature>()
+    val methods = WeakHashMap<IMethodBinding, QualifiedMethodSignature>()
+}
+
+private val caches = ThreadLocal.withInitial { SignatureCache() }
 
 fun ITypeBinding.signature(): TypeSignature {
+    val cache = caches.get().types
+    return cache[this] ?: makeSignature().also { cache[this] = it }
+}
+
+private fun ITypeBinding.makeSignature(): TypeSignature {
     when {
         this.isNullType -> return ClassTypeSignature.OBJECT
 
@@ -76,6 +93,11 @@ fun ITypeBinding.signature(): TypeSignature {
 }
 
 fun IMethodBinding.qualifiedSignature(): QualifiedMethodSignature {
+    val cache = caches.get().methods
+    return cache[this] ?: makeQualifiedSignature().also { cache[this] = it }
+}
+
+private fun IMethodBinding.makeQualifiedSignature(): QualifiedMethodSignature {
     val decClass = this.declaringClass.signature() as ClassTypeSignature
     val sig = this.signature()
 

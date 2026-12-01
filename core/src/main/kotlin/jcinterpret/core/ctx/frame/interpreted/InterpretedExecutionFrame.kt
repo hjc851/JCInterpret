@@ -83,8 +83,8 @@ class InterpretedExecutionFrame (
     }
 
     /** Schedules instructions to be executed in the order given. */
-    fun run(sequence: List<InterpretedInstruction>) = sequence.asReversed().forEach { instructions.push(it) }
-    fun run(vararg sequence: InterpretedInstruction) = run(sequence.asList())
+    fun run(sequence: List<InterpretedInstruction>) { for (i in sequence.indices.reversed()) instructions.push(sequence[i]) }
+    fun run(vararg sequence: InterpretedInstruction) { for (i in sequence.indices.reversed()) instructions.push(sequence[i]) }
 
     //
     //  Variables

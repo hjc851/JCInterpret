@@ -88,8 +88,9 @@ object Operators {
         return (ctx.heapArea.dereference(value) as BoxedStackValueObject).value
     }
 
-    fun primitiveOf(boxed: TypeSignature): PrimitiveTypeDescriptor? =
-        PrimitiveTypeDescriptor.entries.firstOrNull { it.boxedType == boxed && it != PrimitiveTypeDescriptor.VOID }
+    fun primitiveOf(boxed: TypeSignature): PrimitiveTypeDescriptor? = PRIMITIVES[boxed]
+
+    private val PRIMITIVES = PrimitiveTypeDescriptor.entries.filter { it != PrimitiveTypeDescriptor.VOID }.associateBy<PrimitiveTypeDescriptor, TypeSignature> { it.boxedType }
 
     //
     //  Operators
@@ -347,15 +348,27 @@ object Operators {
         checkIndex(array, i)
 
         val converted = convert(ctx, value, array.componentType)
+        checkStore(ctx, array, converted)
         val old = array.get(i, ctx)
         array.put(i, converted)
         ctx.records.add(TraceRecord.ArrayMemberPut(ref, i, old, converted))
     }
 
+    /** An array of a subclass can be used as one of its superclass, but not hold what that could. */
+    private fun checkStore(ctx: ExecutionContext, array: SymbolicArray, value: StackValue) {
+        // The element type of an array from elsewhere is only an upper bound, that says nothing of what it accepts
+        if (!array.zeroed || value !is ReferenceValue || ctx.heapArea.isNull(value)) return
+        val obj = ctx.heapArea.peek(value)
+        if (ctx.descriptorLibrary.isAssignable(obj.type, array.componentType)) return
+        if (!mayBecome(ctx, obj, array.componentType)) throw JavaFault("java/lang/ArrayStoreException")
+    }
+
     /** Allocates nested arrays, as many levels deep as there are [sizes]. */
     fun newArray(ctx: ExecutionContext, type: ArrayTypeSignature, sizes: List<StackValue>): ReferenceValue {
-        val size = convert(ctx, sizes.first(), INT)
-        if (size is StackInt && size.value < 0) throw JavaFault("java/lang/NegativeArraySizeException")
+        // All sizes are checked first, even those of elements that there are none of
+        val converted = sizes.map { convert(ctx, it, INT) }
+        val size = converted.first()
+        if (converted.any { it is StackInt && it.value < 0 }) throw JavaFault("java/lang/NegativeArraySizeException")
 
         val array = ctx.heapArea.allocateArray(type, size)
         val component = type.componentType

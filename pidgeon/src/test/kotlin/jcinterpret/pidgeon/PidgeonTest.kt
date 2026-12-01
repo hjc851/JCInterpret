@@ -14,6 +14,10 @@ import jcinterpret.pidgeon.utils.GraphExport
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import org.objectweb.asm.ClassWriter
+import org.objectweb.asm.ConstantDynamic
+import org.objectweb.asm.Handle
+import org.objectweb.asm.Opcodes
 import java.nio.file.Files
 import java.nio.file.Path
 import javax.tools.ToolProvider
@@ -31,6 +35,25 @@ class PidgeonTest {
         Files.writeString(config, "{\"projectsRoot\": \"sources\", \"output\": \"traces\" $options}")
         return Pidgeon.run(config)
     }
+
+    private fun compile(project: String) {
+        val file = root.resolve("sources/$project/Main.java").toString()
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null, "--release", "21", file))
+    }
+
+    /** Replaces the code of a class with a constant that the class computes itself, which is not supported. */
+    private fun makeUnsupported(project: String, name: String) {
+        val writer = ClassWriter(ClassWriter.COMPUTE_MAXS)
+        writer.visit(Opcodes.V17, Opcodes.ACC_PUBLIC, name, null, "java/lang/Object", null)
+        writer.visitMethod(Opcodes.ACC_PUBLIC or Opcodes.ACC_STATIC, "main", "([Ljava/lang/String;)V", null, null).apply {
+            visitCode()
+            visitLdcInsn(ConstantDynamic("k", "I", Handle(Opcodes.H_INVOKESTATIC, name, "make", "()I", false)))
+            visitInsn(Opcodes.POP); visitInsn(Opcodes.RETURN); visitMaxs(0, 0); visitEnd()
+        }
+        Files.write(root.resolve("sources/$project/$name.class"), writer.toByteArray())
+    }
+
+    private val bytecode = ", \"mode\": \"bytecode\""
 
     private fun exists(path: String) = Files.exists(root.resolve(path))
     private val main = "LMain;main([Ljava.lang.String;)V"
@@ -58,12 +81,12 @@ class PidgeonTest {
         project("good", "r = 1;")
         project("unparsable", "r = ;")
         project("unresolved", "new Missing();")
-        project("unsupported", "new Main().new N() { };", "").also {
-            Files.writeString(root.resolve("sources/unsupported/Main.java"), "public class Main { class N { } public static void main(String[] a) { new Main().new N() { }; } }")
-        }
+        project("unsupported", "r = 1;")
+        compile("good")
+        makeUnsupported("unsupported", "Main")
         Files.createDirectories(root.resolve("sources/empty"))
 
-        val summary = run()
+        val summary = run(bytecode)
         assertEquals(listOf("good"), summary.traced)
         assertEquals(setOf("unparsable", "unresolved", "unsupported", "empty"), summary.failures.map { it.project }.toSet())
         assertTrue(summary.failures.single { it.project == "unsupported" }.reason.contains("not supported"))
@@ -73,8 +96,10 @@ class PidgeonTest {
 
     @Test
     fun `one failing entry point does not affect the others`() {
-        project("p", "r = 1;", "class Other { class N { } public static void main(String[] a) { new Other().new N() { }; } }")
-        val summary = run()
+        project("p", "r = 1;", "class Other { public static void main(String[] a) { } }")
+        compile("p")
+        makeUnsupported("p", "Other")
+        val summary = run(bytecode)
         assertEquals(listOf("p"), summary.traced)
         assertEquals("LOther;main([Ljava/lang/String;)V", summary.failures.single().entryPoint)
         assertTrue(exists("traces/p/$main.ser"))

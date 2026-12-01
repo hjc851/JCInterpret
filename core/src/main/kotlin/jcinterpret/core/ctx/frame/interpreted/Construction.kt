@@ -265,62 +265,118 @@ object Construction {
     /** Gives a new object its outer instance and the variables it captures, as for its superclasses. */
     fun bindContext(ctx: ExecutionContext, frame: InterpretedExecutionFrame, obj: ConcreteObject, type: ITypeBinding, site: ASTNode, outer: ReferenceValue?) {
         val context = enclosingType(site)
+        val created = type.erasure
+        // What is given explicitly is for the superclass, if the class is anonymous
+        val scoped = if (created.isAnonymous) created.superclass.erasure else created
 
-        for (cls in generateSequence(type.erasure) { it.superclass?.erasure }) {
-            if (!isInner(cls)) continue
+        if (isInner(created)) {
+            val scope = if (outer != null && scoped === created) outer else enclosing(ctx, frame, context, created.declaringClass)
+            if (scope != null) bindOuter(ctx, obj, created, scope)
+        }
+        if (outer != null && scoped !== created) bindOuter(ctx, obj, scoped, outer)
+        bindSuperOuters(ctx, obj, created, if (scoped !== created && outer != null) scoped else null)
+
+        for (cls in generateSequence(created) { it.superclass?.erasure }) {
+            // A member of a local class finds variables through its outer instance
+            if (!cls.isLocal && !cls.isAnonymous) continue
             val owner = signature(cls)
-            val declaring = cls.declaringClass
-
-            if (declaring != null) {
-                val scope = when {
-                    cls.isMember && outer != null && cls === type.erasure -> outer
-                    // A class may also extend one that is inner to its own outer class
-                    else -> enclosing(ctx, frame, context, declaring) ?: enclosing(ctx, obj.ref(), type.erasure, declaring)
-                }
-                if (scope != null) bindOuter(ctx, obj, cls, scope)
-            }
-
             val body = ctx.sourceLibrary.getDeclaration(owner) ?: continue
             for (variable in captures(body.node)) {
-                val value = find(ctx, frame, variable, context) ?: continue
-                obj.store(owner, captureName(variable), typeOf(variable.type), value, ctx)
+                val value = find(ctx, frame, variable, site) ?: continue
+                obj.store(owner, captureName(variable, body.node), typeOf(variable.type), value, ctx)
             }
+        }
+    }
+
+    /**
+     * A superclass that is inner has, unless told otherwise, the outer instance that is found from that of
+     * its subclass. Where the object is created does not matter.
+     */
+    fun bindSuperOuters(ctx: ExecutionContext, obj: ObjectType, type: ITypeBinding, bound: ITypeBinding? = null) {
+        var cls = type.erasure
+        while (true) {
+            val parent = cls.superclass?.erasure ?: return
+            if (isInner(parent) && parent !== bound) {
+                val scope = outerOf(ctx, obj.ref(), cls)?.let { enclosing(ctx, it, cls.declaringClass, parent.declaringClass) }
+                if (scope != null) bindOuter(ctx, obj, parent, scope)
+            }
+            cls = parent
         }
     }
 
     fun bindOuter(ctx: ExecutionContext, obj: ObjectType, type: ITypeBinding, outer: ReferenceValue) =
         obj.store(signature(type), OUTER, signature(type.declaringClass), outer, ctx)
 
-    private fun captureName(variable: IVariableBinding) = "val\$${variable.name}"
+    private fun isWithin(node: ASTNode, ancestor: ASTNode) = generateSequence(node) { it.parent }.any { it === ancestor }
+
+    private fun declaration(variable: IVariableBinding, node: ASTNode): ASTNode? =
+        (node.root as CompilationUnit).findDeclaringNode(variable.variableDeclaration)
+
+    /** Whether the code at [site] is in the same class as a variable, rather than one within its scope. */
+    fun declaresVariable(variable: IVariableBinding, site: ASTNode): Boolean {
+        val declaration = declaration(variable, site) ?: return true
+        return enclosingType(declaration).erasure.key == enclosingType(site).erasure.key
+    }
+
+    /** Variables of the same name can both be captured, if they are declared at different depths. */
+    private fun captureName(variable: IVariableBinding, node: ASTNode): String {
+        val depth = declaration(variable, node)
+            ?.let { d -> generateSequence(d) { it.parent }.count { it is AbstractTypeDeclaration || it is AnonymousClassDeclaration } } ?: 1
+        return if (depth <= 1) "val\$${variable.name}" else "val\$${variable.name}\$$depth"
+    }
 
     /** The variables used within a class or lambda that were declared outside of it. */
     fun captures(node: ASTNode): List<IVariableBinding> {
+        val unit = node.root as CompilationUnit
         val used = linkedMapOf<String, IVariableBinding>()
-        val declared = mutableSetOf<String>()
+        val followed = mutableSetOf(node)
 
-        node.accept(object: ASTVisitor() {
-            override fun visit(name: SimpleName): Boolean {
-                val variable = name.resolveBinding() as? IVariableBinding ?: return true
-                if (variable.isField) return true
-                val key = variable.variableDeclaration.key
-                if (name.isDeclaration) declared.add(key) else used.putIfAbsent(key, variable.variableDeclaration)
-                return true
-            }
+        fun visit(part: ASTNode) {
+            part.accept(object: ASTVisitor() {
+                override fun visit(name: SimpleName): Boolean {
+                    val variable = name.resolveBinding() as? IVariableBinding ?: return true
+                    if (!variable.isField && !name.isDeclaration)
+                        used.putIfAbsent(variable.variableDeclaration.key, variable.variableDeclaration)
+                    return true
+                }
 
-            // A local class captures variables on behalf of those it instantiates
-            override fun endVisit(creation: ClassInstanceCreation) {
-                val type = creation.resolveTypeBinding()?.erasure ?: return
-                val body = (node.root as CompilationUnit).findDeclaringNode(type) ?: return
-                if (type.isLocal && generateSequence(node) { it.parent }.none { it === body } && generateSequence(body) { it.parent }.none { it === node })
-                    captures(body).forEach { used.putIfAbsent(it.key, it) }
-            }
-        })
+                // A class captures variables on behalf of those it instantiates, and of its superclasses
+                override fun endVisit(creation: ClassInstanceCreation) = follow(creation.resolveTypeBinding())
+                override fun endVisit(creation: CreationReference) = follow(creation.type.resolveBinding())
+                override fun endVisit(type: TypeDeclaration) = follow(type.resolveBinding()?.superclass)
+                override fun endVisit(type: AnonymousClassDeclaration) = follow(type.resolveBinding()?.superclass)
 
-        return used.filterKeys { it !in declared }.values.toList()
+                private fun follow(type: ITypeBinding?) {
+                    if (type == null || !type.erasure.isLocal) return
+                    val body = unit.findDeclaringNode(type.erasure.typeDeclaration) ?: return
+                    if (!isWithin(part, body) && !isWithin(body, part) && followed.add(body)) visit(body)
+                }
+            })
+        }
+        visit(node)
+
+        return used.values.filter { v ->
+            val declaration = unit.findDeclaringNode(v) ?: return@filter false
+            followed.none { isWithin(declaration, it) } && isVisible(declaration, node)
+        }
     }
 
-    private fun find(ctx: ExecutionContext, frame: InterpretedExecutionFrame, variable: IVariableBinding, context: ITypeBinding): StackValue? =
-        frame.locals.find(variable.name) ?: captured(ctx, frame, variable, context)
+    /** Whether a variable is of code surrounding [node], and not only of a class that it uses. */
+    private fun isVisible(declaration: ASTNode, node: ASTNode): Boolean {
+        val body = generateSequence(declaration) { it.parent }.firstOrNull { it is BodyDeclaration || it is AnonymousClassDeclaration }
+        return body != null && isWithin(node, body)
+    }
+
+    fun find(ctx: ExecutionContext, frame: InterpretedExecutionFrame, variable: IVariableBinding, site: ASTNode): StackValue? {
+        val context = enclosingType(site)
+        // Going by name is only right if no other variable can hide it
+        return if (declaresVariable(variable, site)) frame.locals.find(variable.name) ?: captured(ctx, frame, variable, context)
+        else captured(ctx, frame, variable, context) ?: frame.locals.find(variable.name)
+    }
+
+    /** What a lambda captures. Those hidden from it are found through the object instead. */
+    fun functionCaptures(node: ASTNode): List<IVariableBinding> =
+        captures(node).groupBy { it.name }.values.map { same -> same.firstOrNull { declaresVariable(it, node) } ?: same.last() }
 
     /** The value of a variable captured by the class of this object, or one enclosing it. */
     fun captured(ctx: ExecutionContext, frame: InterpretedExecutionFrame, variable: IVariableBinding, context: ITypeBinding): StackValue? {
@@ -330,7 +386,7 @@ object Construction {
         while (type != null) {
             val obj = ctx.heapArea.peek(ref) as? ObjectType ?: return null
             val owner = signature(type)
-            val name = captureName(variable)
+            val name = captureName(variable, ctx.sourceLibrary.getDeclaration(owner)?.node ?: return null)
             if (obj.has(owner, name)) return obj.load(owner, name, typeOf(variable.type), ctx)
 
             val outer = outerOf(ctx, ref, type)

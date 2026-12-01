@@ -48,6 +48,9 @@ object Intrinsics {
             push(c, params.single())
         }
 
+        // Assertions are disabled, as they are for source. Asked by the compiled form of `assert`
+        if (sig.toString() == "Ljava/lang/Class;desiredAssertionStatus()Z") return { c, _, _ -> push(c, StackBoolean(false)) }
+
         boxing[sig.toString()]?.let { return it }
         strings[sig.toString()]?.let { return recorded(sig, it) }
 
@@ -174,8 +177,8 @@ object Intrinsics {
 
     /** What the program has been seen to add to a collection. */
     fun elementsOf(ctx: ExecutionContext, collection: ReferenceValue): List<StackValue> =
-        ctx.records.filterIsInstance<TraceRecord.InstanceLibraryMethodCall>()
-            .filter { it.scope == collection && it.method.methodSignature.name in ADDERS }
+        ctx.records.callsOn(collection)
+            .filter { it.method.methodSignature.name in ADDERS }
             .mapNotNull { it.params.lastOrNull() }
 
     private fun iterator(ctx: ExecutionContext, self: ReferenceValue?, params: Array<StackValue>): Boolean {

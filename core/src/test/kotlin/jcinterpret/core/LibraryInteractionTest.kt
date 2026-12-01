@@ -185,14 +185,4 @@ class LibraryInteractionTest {
             assertEquals(listOf("val\$x"), records.filterIsInstance<TraceRecord.ObjectFieldPut>().map { it.field })
         }
     )
-
-    @TestFactory
-    fun unsupported() = listOf(
-        dynamicTest("is reported with its location") {
-            val e = assertThrows(jcinterpret.core.control.UnsupportedLanguageFeature::class.java) {
-                run("new T().new N() { };", members = "class N { }")
-            }
-            assertTrue(e.msg.contains("T:"), e.msg)
-        }
-    )
 }

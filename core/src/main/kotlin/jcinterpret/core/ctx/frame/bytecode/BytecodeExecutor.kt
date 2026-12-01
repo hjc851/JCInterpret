@@ -7,6 +7,7 @@ import jcinterpret.core.ctx.frame.Instruction
 import jcinterpret.core.ctx.frame.interpreted.Construction
 import jcinterpret.core.ctx.meta.Intrinsics
 import jcinterpret.core.ctx.meta.Method
+import jcinterpret.core.memory.heap.BoxedStackValueObject
 import jcinterpret.core.memory.heap.ObjectType
 import jcinterpret.core.memory.stack.*
 import jcinterpret.core.memory.stack.BinaryOperator.*
@@ -268,15 +269,54 @@ object BytecodeExecutor: Instruction() {
     private fun constant(ctx: ExecutionContext, frame: BytecodeExecutionFrame, value: Any) {
         when (value) {
             is Type -> {
-                if (value.sort == Type.METHOD) throw UnsupportedLanguageFeature("Method type constants are not supported (${frame.method})")
-                frame.push(ctx.heapArea.getOrAllocateClassObject(type(value.descriptor)).ref())
+                if (value.sort == Type.METHOD) frame.push(opaque(ctx, frame, value, METHOD_TYPE))
+                else frame.push(ctx.heapArea.getOrAllocateClassObject(type(value.descriptor)).ref())
             }
-            is Handle, is ConstantDynamic -> throw UnsupportedLanguageFeature("The constant $value is not supported (${frame.method})")
+            is Handle -> frame.push(opaque(ctx, frame, value, METHOD_HANDLE))
+            is ConstantDynamic -> dynamic(ctx, frame, value)
             else -> frame.push(Construction.constant(ctx, value, if (value is String) STRING else type(Type.getDescriptor(value::class.javaPrimitiveType))))
         }
     }
 
     private val STRING = ClassTypeSignature("java/lang/String")
+    private val METHOD_TYPE = ClassTypeSignature("java/lang/invoke/MethodType")
+    private val METHOD_HANDLE = ClassTypeSignature("java/lang/invoke/MethodHandle")
+
+    /** A constant that is only known to be the same each time. One of a class is resolved by that class. */
+    private fun opaque(ctx: ExecutionContext, frame: BytecodeExecutionFrame, constant: Any, type: TypeSignature): StackValue {
+        validateSignatures(ctx, type)
+        val key = listOf(frame.method.declaringClassSignature.className, constant.toString())
+        val heap = ctx.heapArea
+        if (type is PrimitiveTypeSignature) {
+            // Kept in a box, as only objects have references
+            val box = heap.literalRefs[key]?.let { heap.storage.getValue(it) }
+                ?: heap.allocateSymbolicBoxedObject(ctx, ctx.descriptorLibrary.getDescriptor(type).boxedType as ClassTypeSignature, type).also { heap.literalRefs[key] = it.id }
+            return (box as BoxedStackValueObject).value
+        }
+        heap.literalRefs[key]?.let { return heap.storage.getValue(it).ref() }
+        return (ctx.heapArea.allocateSymbolic(ctx, type, mayBeNull = false) as ReferenceValue).also { ctx.heapArea.literalRefs[key] = it.id }
+    }
+
+    /** A constant computed by a method when it is first used, of which those of the JDK are known. */
+    private fun dynamic(ctx: ExecutionContext, frame: BytecodeExecutionFrame, constant: ConstantDynamic) {
+        val type = type(constant.descriptor)
+        val bootstrap = constant.bootstrapMethod
+        val known = if (bootstrap.owner == "java/lang/invoke/ConstantBootstraps") bootstrap.name else null
+
+        when {
+            known == "nullConstant" -> frame.push(StackNil)
+            known == "primitiveClass" -> frame.push(ctx.heapArea.getOrAllocateClassObject(type(constant.name)).ref())
+            known == "enumConstant" && type is ClassTypeSignature -> {
+                validateSignatures(ctx, type)
+                ctx.classArea.requireInitialised(type)
+                frame.push(ctx.classArea.getClass(type).getStaticField(ctx, constant.name, type).value)
+            }
+            // Running code of the program to make a constant is not something compilers of Java do
+            ctx.bytecodeLibrary.isDeclared(ClassTypeSignature(bootstrap.owner)) ->
+                throw UnsupportedLanguageFeature("The constant $constant is not supported (${frame.method})")
+            else -> frame.push(opaque(ctx, frame, constant, type))
+        }
+    }
 
     //
     //  Operators

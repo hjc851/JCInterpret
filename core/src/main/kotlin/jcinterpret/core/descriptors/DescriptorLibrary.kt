@@ -1,13 +1,13 @@
 package jcinterpret.core.descriptors
 
 import jcinterpret.signature.*
+import java.util.concurrent.ConcurrentHashMap
 
 class DescriptorLibrary (
     val resolvers: List<DescriptorResolver>
 ) {
-    private val cache = mutableMapOf<Signature, Descriptor>()
+    private val cache = ConcurrentHashMap<Signature, Descriptor>()
 
-    @Synchronized
     fun getDescriptor(sig: TypeSignature): TypeDescriptor {
         return when (sig) {
             is PrimitiveTypeSignature -> getDescriptor(sig)
@@ -34,9 +34,11 @@ class DescriptorLibrary (
         }
     }
 
+    fun getDescriptor(sig: ClassTypeSignature): ClassTypeDescriptor = cache[sig] as ClassTypeDescriptor? ?: resolve(sig)
+
     @Synchronized
-    fun getDescriptor(sig: ClassTypeSignature): ClassTypeDescriptor {
-        if (cache.containsKey(sig)) return cache[sig] as ClassTypeDescriptor
+    private fun resolve(sig: ClassTypeSignature): ClassTypeDescriptor {
+        cache[sig]?.let { return it as ClassTypeDescriptor }
 
         for (resolver in resolvers) {
             val desc = resolver.tryResolveDescriptor(sig)
@@ -49,9 +51,11 @@ class DescriptorLibrary (
         throw UnresolvableDescriptorException(sig)
     }
 
+    fun getDescriptor(sig: ArrayTypeSignature): ArrayTypeDescriptor = cache[sig] as ArrayTypeDescriptor? ?: resolve(sig)
+
     @Synchronized
-    fun getDescriptor(sig: ArrayTypeSignature): ArrayTypeDescriptor {
-        if (cache.containsKey(sig)) return cache[sig] as ArrayTypeDescriptor
+    private fun resolve(sig: ArrayTypeSignature): ArrayTypeDescriptor {
+        cache[sig]?.let { return it as ArrayTypeDescriptor }
 
         val component = getDescriptor(sig.componentType)
         val desc = ArrayTypeDescriptor(sig, component)
@@ -60,9 +64,11 @@ class DescriptorLibrary (
         return desc
     }
 
+    fun getDescriptor(sig: QualifiedMethodSignature): MethodDescriptor = cache[sig] as MethodDescriptor? ?: resolve(sig)
+
     @Synchronized
-    fun getDescriptor(sig: QualifiedMethodSignature): MethodDescriptor {
-        if (cache.containsKey(sig)) return cache[sig] as MethodDescriptor
+    private fun resolve(sig: QualifiedMethodSignature): MethodDescriptor {
+        cache[sig]?.let { return it as MethodDescriptor }
 
         for (resolver in resolvers) {
             val desc = resolver.tryResolveDescriptor(sig)

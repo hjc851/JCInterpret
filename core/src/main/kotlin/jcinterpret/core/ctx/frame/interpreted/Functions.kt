@@ -40,8 +40,8 @@ object Functions {
                 capture("\$receiver", typeOf(expression.resolveTypeBinding()), receiver)
             } else {
                 val context = Construction.enclosingType(node)
-                for (variable in Construction.captures(node)) {
-                    val value = frame.locals.find(variable.name) ?: Construction.captured(ctx, frame, variable, context) ?: continue
+                for (variable in Construction.functionCaptures(node)) {
+                    val value = Construction.find(ctx, frame, variable, node) ?: continue
                     capture(fieldName(variable.name), typeOf(variable.type), value)
                 }
                 // Not recorded, as every function in an instance method would be linked to the object
@@ -76,7 +76,7 @@ object Functions {
 
         if (function.has(type, "\$this"))
             frame.declare(ctx, "this", signature(context), function.load(type, "\$this", signature(context), ctx))
-        for (variable in Construction.captures(node)) {
+        for (variable in Construction.functionCaptures(node)) {
             val field = fieldName(variable.name)
             if (function.has(type, field)) frame.declare(ctx, variable.name, typeOf(variable.type), function.load(type, field, typeOf(variable.type), ctx))
         }

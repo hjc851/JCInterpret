@@ -11,6 +11,7 @@ import jcinterpret.core.descriptors.DescriptorLibrary
 import jcinterpret.core.memory.stack.StackReference
 import jcinterpret.core.memory.stack.StackValue
 import jcinterpret.core.source.SourceLibrary
+import jcinterpret.core.trace.RecordList
 import jcinterpret.core.trace.TraceRecord
 import jcinterpret.signature.MethodSignature
 import jcinterpret.signature.MethodTypeSignature
@@ -94,7 +95,7 @@ object JavaConcolicInterpreterFactory {
         return ExecutionContext (
             mode,
             interpreter,
-            mutableListOf(),
+            RecordList(),
             descLibrary,
             srcLibrary,
             bcLibrary,
