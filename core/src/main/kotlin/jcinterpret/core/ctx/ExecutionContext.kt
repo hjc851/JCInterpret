@@ -118,16 +118,18 @@ class ExecutionContext (
             true -> then(this)
             false -> otherwise(this)
             null -> {
-                val other = interpreter.fork(this)
+                val site = JavaConcolicInterpreter.Site(frames)
+                val truth = interpreter.choose(site)
+                val other = interpreter.fork(this, site, !truth)
                 if (config.loggingEnabled) println("FORK")
 
                 if (other != null) {
-                    other.assume(condition, false)
-                    otherwise(other)
+                    other.assume(condition, !truth)
+                    if (truth) otherwise(other) else then(other)
                 }
 
-                assume(condition, true)
-                then(this)
+                assume(condition, truth)
+                if (truth) then(this) else otherwise(this)
             }
         }
     }

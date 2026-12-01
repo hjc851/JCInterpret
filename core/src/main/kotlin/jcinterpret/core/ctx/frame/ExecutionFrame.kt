@@ -9,6 +9,9 @@ import jcinterpret.signature.QualifiedMethodSignature
 abstract class ExecutionFrame {
     abstract val isFinished: Boolean
 
+    /** Where in the program execution is, by the identity of something that all paths share. */
+    open val site: Any? get() = null
+
     abstract fun executeNextInstruction(ctx: ExecutionContext)
 
     /** Continues with a handler for [exception], if this frame has one. */

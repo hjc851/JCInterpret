@@ -62,6 +62,9 @@ class InterpretedExecutionFrame (
     override val isFinished: Boolean
         get() = instructions.isEmpty()
 
+    /** What was decoded last. */
+    override var site: Any? = null
+
     private val returnType get() = method.methodSignature.typeSignature.returnType
 
     override fun executeNextInstruction(ctx: ExecutionContext) {

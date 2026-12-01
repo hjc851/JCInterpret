@@ -31,7 +31,11 @@ abstract class InterpretedInstruction: Instruction() {
 //
 
 class decode_stmt(val stmt: Statement): InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) = ASTDecoder.decode(ctx, frame, stmt)
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
+        frame.site = stmt
+        ASTDecoder.decode(ctx, frame, stmt)
+    }
+
     override fun toString() = "decode $stmt"
 }
 
@@ -41,6 +45,7 @@ class decode_expr(val expr: Expression): InterpretedInstruction() {
      * schedule instructions.
      */
     override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
+        frame.site = expr
         val decoded = ctx.interpreter.decoded
         decoded[expr]?.let { frame.schedule(it); return }
 

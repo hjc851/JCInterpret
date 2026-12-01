@@ -57,6 +57,10 @@ the pipeline builds them as needed and compares `PreparedGraph`s, which are smal
 How many are built at a time depends on the size of the heap. Traces are written as paths end, each by
 itself, and read as they are needed (`TraceStore`).
 
+If there are more paths than can be explored, those are preferred that start with a way of a branch that was taken
+the least, where a branch is told apart by the calls that lead to it. Otherwise all are spent on what comes first,
+such as the reading of input.
+
 Nodes match if they are of the same `Kinds`: operators and methods by what they are called, values by what they
 are, and objects by their class if it is of the library, or otherwise by what they consist of. Names chosen by the
 program make no difference.

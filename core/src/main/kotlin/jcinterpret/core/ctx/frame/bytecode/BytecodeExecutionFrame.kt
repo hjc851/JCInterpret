@@ -31,6 +31,8 @@ class BytecodeExecutionFrame(
     override val isFinished: Boolean
         get() = pc == null
 
+    override val site get() = pc
+
     fun copy() = BytecodeExecutionFrame(
         method, desc, locals.clone(), Stack<StackValue>().also { it.addAll(operands) }, pc, loopCounter.toMutableMap()
     )

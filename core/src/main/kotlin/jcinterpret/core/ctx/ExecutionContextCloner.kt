@@ -134,7 +134,7 @@ object ExecutionContextCloner {
                     oldFrame.operands.clone() as Stack<StackValue>,
                     clone(oldFrame.locals),
                     oldFrame.control.clone() as Stack<ControlScope>
-                )
+                ).also { it.site = oldFrame.site }
             }
 
             is BytecodeExecutionFrame -> oldFrame.copy()
