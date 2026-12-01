@@ -1,6 +1,8 @@
 package jcinterpret.pidgeon
 
 import jcinterpret.core.ExecutionConfig
+import com.opencsv.CSVWriter
+import jcinterpret.comparison.iterative.Kinds
 import jcinterpret.core.JavaConcolicInterpreterFactory
 import jcinterpret.core.JavaConcolicInterpreterFactory.ExecutionMode
 import jcinterpret.core.bytecode.BytecodeLibrary
@@ -20,7 +22,10 @@ import jcinterpret.pidgeon.utils.GraphExport
 import jcinterpret.pidgeon.utils.GraphManifest
 import jcinterpret.pipeline.ExecutionGraphCondenser
 import jcinterpret.pipeline.FileUtils
+import jcinterpret.pipeline.PairResult
 import jcinterpret.pipeline.Project
+import jcinterpret.pipeline.Submission
+import jcinterpret.pipeline.SubmissionComparison
 import jcinterpret.pipeline.TraceModelBuilder
 import jcinterpret.pipeline.TraceStore
 import jcinterpret.signature.QualifiedMethodSignature
@@ -31,6 +36,7 @@ import java.nio.file.StandardCopyOption
 import java.time.Duration
 import java.time.Instant
 import java.util.Collections
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.ForkJoinPool
 import java.util.concurrent.Future
@@ -74,6 +80,7 @@ object Pidgeon {
 
         timed("Trace generation") { run.generateTraces() }
         timed("Graph generation") { run.generateGraphs() }
+        if (run.compares) timed("Comparison") { run.compare() }
         return Summary(run.traced.sorted(), run.failures.toList())
     }
 
@@ -97,6 +104,7 @@ private class Run(private val document: ConfigDocument, private val root: Path) 
 
     private val jdk = document.jdkHome?.let { Jdk.of(root.resolve(it)) } ?: Jdk.running
     private val level = document.languageLevel ?: jdk.languageLevel
+    val compares = document.compare
     private val isBytecode = document.mode == "bytecode"
 
     private val projectsRoot = root.resolve(document.projectsRoot)
@@ -289,6 +297,30 @@ private class Run(private val document: ConfigDocument, private val root: Path) 
                 pool.shutdown()
             }
         }
+    }
+
+    /** Compares every project that there are traces of with the others, the most unusual pairs first. */
+    fun compare() {
+        val kinds = Kinds()
+        val submissions = directories(traceRoot).mapNotNull { project ->
+            val id = project.fileName.toString()
+            attempt(id, null) {
+                val stores = Files.list(project).use { files -> files.filter { TraceStore.isStore(it) }.sorted().toList() }
+                val largest = stores.maxOfOrNull { path -> TraceStore.open(path).use { it.sizes.maxOrNull() ?: 0 } } ?: 0
+                Submission.load(id, stores, kinds, room(largest.toLong() * BYTES_PER_RECORD))
+            }
+        }
+
+        val results = SubmissionComparison.compare(submissions)
+            .sortedWith(compareByDescending<PairResult> { it.standOut ?: 0.0 }.thenByDescending { it.similarity })
+        CSVWriter(Files.newBufferedWriter(traceRoot.resolveSibling("similarity.csv"))).use { out ->
+            out.writeNext(arrayOf("first", "second", "similarity", "standOut", "unusual"))
+            for (it in results) out.writeNext(arrayOf(it.first, it.second, "%.4f".format(Locale.ROOT, it.similarity), it.standOut?.let { s -> "%.2f".format(Locale.ROOT, s) } ?: "", it.isUnusual.toString()))
+        }
+
+        val others = SubmissionComparison.MIN_OTHERS
+        if (results.any { it.standOut == null }) println("There are too few projects to say what is unusual, which takes ${others + 2}")
+        else println("${results.count { it.isUnusual }} of ${results.size} pairs are unusually similar")
     }
 
     private fun room(bytes: Long): Int =

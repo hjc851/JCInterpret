@@ -113,7 +113,9 @@ class SymbolicArray (
     val size: StackValue,
     zeroed: Boolean = false,
     /** For an array of arrays, the sizes of elements that have not been created yet. */
-    var elementSizes: List<StackValue>? = null
+    var elementSizes: List<StackValue>? = null,
+    /** Whether the program created it, so that it is of no subtype. */
+    val exact: Boolean = zeroed
 ): ObjectType(id, type, mutableMapOf()) {
     var zeroed = zeroed
         private set

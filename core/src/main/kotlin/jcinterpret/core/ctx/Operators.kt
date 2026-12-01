@@ -260,6 +260,7 @@ object Operators {
 
     /** Whether an object, of which only a supertype may be known, could prove to be a [type]. */
     private fun mayBecome(ctx: ExecutionContext, obj: HeapValue, type: TypeSignature): Boolean {
+        if (obj is SymbolicArray) return !obj.exact && ctx.descriptorLibrary.isAssignable(type, obj.type)
         if (obj !is SymbolicObject) return false
 
         val library = ctx.descriptorLibrary
@@ -281,6 +282,10 @@ object Operators {
     /** Records that an object is a [type], unless what is known of it already says more. */
     fun narrow(ctx: ExecutionContext, ref: ReferenceValue, type: TypeSignature) {
         val obj = ctx.heapArea.peek(ref)
+        if (obj is SymbolicArray) {
+            if (!obj.exact && type is ArrayTypeSignature && ctx.descriptorLibrary.isAssignable(type, obj.type)) ctx.heapArea.narrowArray(ref, type)
+            return
+        }
         val refines = obj is SymbolicObject && ctx.descriptorLibrary.isAssignable(type, obj.type)
         val fromInterface = obj is SymbolicObject && ctx.descriptorLibrary.getDescriptor(obj.lookupType).isInterface
         if (refines || fromInterface) ctx.heapArea.promote(ctx, ref, type as ReferenceTypeSignature)
@@ -357,7 +362,7 @@ object Operators {
     /** An array of a subclass can be used as one of its superclass, but not hold what that could. */
     fun checkStore(ctx: ExecutionContext, array: SymbolicArray, value: StackValue) {
         // The element type of an array from elsewhere is only an upper bound, that says nothing of what it accepts
-        if (!array.zeroed || value !is ReferenceValue || ctx.heapArea.isNull(value)) return
+        if (!array.exact || value !is ReferenceValue || ctx.heapArea.isNull(value)) return
         val obj = ctx.heapArea.peek(value)
         if (ctx.descriptorLibrary.isAssignable(obj.type, array.componentType)) return
         if (!mayBecome(ctx, obj, array.componentType)) throw JavaFault("java/lang/ArrayStoreException")

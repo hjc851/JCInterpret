@@ -140,6 +140,114 @@ class LibraryEffectsTest {
         for (body in unknown) for (value in finalValues(body)) assertFalse(value is jcinterpret.core.memory.stack.ConcreteValue<*>, "$body: $value")
     }
 
+    private val readFully = "java.io.DataInputStream d = new java.io.DataInputStream(System.in); "
+
+    private fun runBoth(source: String): List<Pair<String, List<jcinterpret.core.trace.ExecutionTrace>>> {
+        val directory = java.nio.file.Files.createTempDirectory("effects")
+        try {
+            val file = java.nio.file.Files.writeString(directory.resolve("T.java"), source)
+            assertEquals(0, javax.tools.ToolProvider.getSystemJavaCompiler().run(null, null, null, "-nowarn", "-d", directory.toString(), file.toString()))
+            return listOf("source" to InterpreterHarness.run("T", source), "bytecode" to InterpreterHarness.runBytecode("T", directory))
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
+    /** As [finalValues], by either engine. */
+    private fun valuesOfBoth(body: String): List<Pair<String, jcinterpret.core.memory.stack.StackValue>> {
+        val source = "import java.util.*; public class T { static int r; interface P { void print(int[] x); } public static void main(String[] a) throws Throwable { $body } }"
+        return runBoth(source).flatMap { (engine, traces) ->
+            val values = traces.mapNotNull { t -> t.records.filterIsInstance<TraceRecord.StaticFieldPut>().lastOrNull()?.newValue }
+            assertTrue(values.isNotEmpty(), "$engine: $body: ${traces.map { it.records.last() }}")
+            values.map { engine to it }
+        }
+    }
+
+    @Test
+    fun `a library call may change an array that it is passed`() {
+        for (body in listOf(
+            "byte[] x = new byte[4]; System.in.read(x); r = x[0];",
+            "byte[] x = new byte[4]; System.in.read(x, 0, 4); r = x[0];",
+            "byte[] x = new byte[4]; x[1] = 5; byte[] y = x; System.in.read(y); r = x[1];",
+            "${readFully}byte[] x = new byte[4]; d.readFully(x); r = x[3];",
+            "char[] x = new char[2]; new java.io.InputStreamReader(System.in).read(x); r = x[0];",
+            "char[] x = new char[2]; \"ab\".getChars(0, 2, x, 0); r = x[1];",
+            "int[] x = { 1 }; java.lang.reflect.Array.set(x, 0, 2); r = x[0];",
+            "Integer[] x = { 1 }; Integer[] y = new TreeSet<Integer>().toArray(x); r = x[0];",
+            // Nothing is known of what it does, whatever it is called
+            "int[] x = { 1 }; P p = (P) System.getProperties().get(a); p.print(x); r = x[0];"
+        )) for ((engine, value) in valuesOfBoth(body)) assertFalse(value is jcinterpret.core.memory.stack.ConcreteValue<*>, "$engine: $body: $value")
+    }
+
+    @Test
+    fun `the rows of an array may be changed as well`() {
+        val rows = "int[] row = { 1 }; int[][] x = { row }; java.util.function.BiConsumer<Integer, Integer> c = null; Q q = (Q) System.getProperties().get(a); q.take(x); r = row[0];"
+        val source = "public class T { static int r; interface Q { void take(int[][] x); } public static void main(String[] a) { $rows } }"
+        for ((engine, traces) in runBoth(source)) for (t in traces) {
+            val value = t.records.filterIsInstance<TraceRecord.StaticFieldPut>().last().newValue
+            assertFalse(value is jcinterpret.core.memory.stack.ConcreteValue<*>, engine)
+        }
+    }
+
+    @Test
+    fun `an array that is only read is still known`() {
+        for (body in listOf(
+            "char[] x = { 5 }; System.out.println(x); r = x[0];",
+            "byte[] x = { 5 }; System.out.write(x, 0, 1); r = x[0];",
+            "char[] x = { 5 }; new StringBuilder().append(x); r = x[0];",
+            "char[] x = { 5 }; String s = new String(x); r = x[0];",
+            "char[] x = { 5 }; String s = String.valueOf(x); r = x[0];",
+            "int[] x = { 5 }; String s = Arrays.toString(x); r = x[0];",
+            "int[] x = { 5 }; boolean b = Arrays.equals(x, x); int h = Arrays.hashCode(x); r = x[0];",
+            "int[] x = { 5 }; int i = Arrays.binarySearch(x, 4); r = x[0];",
+            "int[] x = { 5 }; new HashMap<String, int[]>().put(\"a\", x); r = x[0];",
+            "int[] x = { 5 }; new PriorityQueue<int[]>().add(x); r = x[0];",
+            "int[] x = { 5 }; System.out.println(String.format(\"%s\", x)); r = x[0];",
+            // It is the array of both that is passed, and not what is in it
+            "int[] x = { 5 }; int[] y = { 6 }; Objects.hash(x, y); r = x[0];",
+            "byte[] x = { 5 }; System.in.read(null); r = x[0];"
+        )) for ((engine, value) in valuesOfBoth(body)) assertEquals("5", (value as? jcinterpret.core.memory.stack.ConcreteValue<*>)?.number()?.toString(), "$engine: $body: $value")
+    }
+
+    @Test
+    fun `an array from a library call can be of a subtype`() {
+        val known = mapOf(
+            "String[] x = new TreeSet<String>().toArray(new String[0]); r = 5;" to "5",
+            "Object o = new TreeSet<String>().toArray(); try { String[] s = (String[]) o; r = 5; } catch (ClassCastException e) { r = 6; }" to "5",
+            "Object[] o = new TreeSet<int[]>().toArray(); try { int[][] s = (int[][]) o; r = 5; } catch (ClassCastException e) { r = 6; }" to "5",
+            // Those that the program created are not, also once their elements are unknown
+            "Object[] o = new Object[1]; try { String[] s = (String[]) o; r = 5; } catch (ClassCastException e) { r = 6; }" to "6",
+            "Object[] o = new Object[1]; new TreeSet<String>().toArray(o); try { String[] s = (String[]) o; r = 5; } catch (ClassCastException e) { r = 6; }" to "6",
+            "Object[] o = new String[1]; new TreeSet<String>().toArray(o); try { o[0] = 1; r = 5; } catch (ArrayStoreException e) { r = 6; }" to "6",
+            "Object[] o = new String[1]; new TreeSet<String>().toArray(o); Object[] p = o.clone(); try { p[0] = 1; r = 5; } catch (ArrayStoreException e) { r = 6; }" to "6",
+            "Object[] o = new String[1]; new TreeSet<String>().toArray(o); if (a.length > 3) o[0] = null; try { o[0] = 1; r = 5; } catch (ArrayStoreException e) { r = 6; }" to "6",
+            // What it was cast to is what it is from then on
+            "Object o = new TreeSet<String>().toArray(); String[] s = (String[]) o; try { Integer[] i = (Integer[]) o; r = 5; } catch (ClassCastException e) { r = 6; }" to "6"
+        )
+        for ((body, expected) in known) for ((engine, value) in valuesOfBoth(body)) assertEquals(expected, (value as? jcinterpret.core.memory.stack.ConcreteValue<*>)?.number()?.toString(), "$engine: $body: $value")
+    }
+
+    /** The size was decided before the cast, so is not to be made up again by it. */
+    @Test
+    fun `a cast array keeps what is known of it`() {
+        val body = "Object o = new TreeSet<String>().toArray(); Object[] x = (Object[]) o; r = x.length; String[] s = (String[]) o; r = s.length;"
+        for ((engine, traces) in runBoth("import java.util.*; public class T { static int r; public static void main(String[] a) { $body } }")) {
+            val (before, after) = traces.single { t -> t.records.filterIsInstance<TraceRecord.StaticFieldPut>().size == 2 }.records.filterIsInstance<TraceRecord.StaticFieldPut>().map { it.newValue }
+            assertEquals(before, after, engine)
+        }
+    }
+
+    @Test
+    fun `an array that was changed keeps its size`() {
+        for ((engine, value) in valuesOfBoth("byte[] x = new byte[4]; System.in.read(x); r = x.length;")) assertEquals("4 INT", value.label(), engine)
+    }
+
+    @Test
+    fun `changing an array in one path does not in another`() {
+        val values = valuesOfBoth("byte[] x = { 5 }; if (a.length > 3) System.in.read(x); r = x[0];")
+        for ((_, ofEngine) in values.groupBy { it.first }) assertEquals(1, ofEngine.count { it.second is jcinterpret.core.memory.stack.ConcreteValue<*> })
+    }
+
     /** Values are told apart by identity in graphs, so code that is executed again has to make its own. */
     @Test
     fun `executing an expression again does not reuse its values`() {

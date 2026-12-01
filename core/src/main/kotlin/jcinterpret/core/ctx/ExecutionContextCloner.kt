@@ -81,7 +81,8 @@ object ExecutionContextCloner {
                     LinkedHashMap(value.storage),
                     value.size,
                     value.zeroed,
-                    value.elementSizes
+                    value.elementSizes,
+                    value.exact
                 )
             }
 

@@ -54,6 +54,8 @@ abstract class Method(val desc: MethodDescriptor) {
             ctx.records.add(TraceRecord.SynthesisedReturnValue(sig, result))
         }
 
+        if (!isProvided) Library.forgetArrays(ctx, sig, params)
+
         // The constructor of Object does nothing, and would be recorded for every object
         if ((sig.declaringClassSignature == ClassTypeSignature.OBJECT || sig.declaringClassSignature == Records.RECORD) && sig.methodSignature.name == "<init>") return
 

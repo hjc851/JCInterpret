@@ -1,12 +1,12 @@
 # JCInterpret
 
-An interpreter that explores the paths of Java programs and records what they do. Code that is provided
+An interpreter that explores the paths of Java programs and records what they do. Code that is pr*ovided
 is executed, as source or bytecode. Calls to anything else, such as the JDK, are recorded and return
 symbolic values. The recorded traces are turned into graphs, by which programs can be compared.
 
 ## Running
 
-`pidgeon` generates the traces and graphs of a directory of projects. It needs JDK 25.
+`pidgeon` generates the tr*aces and graphs of a directory of projects. It needs JDK 25.
 
     ./gradlew :pidgeon:run --args=/path/to/config.json
 
@@ -21,6 +21,11 @@ symbolic values. The recorded traces are turned into graphs, by which programs c
   "mode": "source"
 }
 ```
+
+With `"compare": true` the projects are also compared, as submissions for the same task, and the pairs written to
+`similarity.csv`. How similar independent solutions are differs greatly between tasks, so there is no similarity
+that is suspicious in itself. `standOut` is how far a pair is above what either of the two has in common with the
+other submissions, by which it is `unusual` from 3.5. It takes at least 7 projects, most of them independent.
 
 Paths are relative to the configuration. Only `projectsRoot` and `output` are required. The others are
 described in `ConfigDocument`. Graphs are written to `graphs`, next to the output. Projects that already
@@ -63,9 +68,10 @@ decoded once for all paths. As values are told apart by identity, decoded instru
 
 - There is no solver. A path knows the conditions it decided and no more, so may be infeasible.
 - Arrays keep elements by index expression, where different expressions are taken to be different elements.
-- Library calls do not throw, call back, or change the objects passed to them, other than those that `Library`
-  models: of arrays, of lists, stacks and queues, and functions of values that are known. Where what a modelled
-  call does is uncertain, what it could have changed becomes unknown.
+- Library calls do not throw, call back, or change the objects passed to them. Arrays are an exception: those that
+  a call takes as such become unknown, unless it is known to only read them. So are calls that `Library` models: of arrays, of lists, stacks and queues, and functions of values that are known. Where what a modelled
+  call does is uncertain, what it could have changed becomes unknown. A library object that keeps an array is
+  not followed, so later calls on it do not change the array.
 - Other collections are taken to hold what the program is seen to add to them, or else their contents are symbolic.
 - Iterating does not notice that a collection was changed meanwhile.
 - Threads, `monitorenter` and assertions have no effect.

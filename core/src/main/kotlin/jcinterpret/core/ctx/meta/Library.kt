@@ -165,6 +165,43 @@ object Library {
     }
 
     //
+    //  Calls that are not followed
+    //
+
+    /** Methods of the JDK that read the arrays they are passed, and do not write to them, whichever class they are of. */
+    private val ARRAY_READERS = setOf(
+        "<init>", "append", "insert", "print", "println", "printf", "format", "formatted", "write", "put", "wrap", "valueOf", "copyValueOf",
+        "of", "ofEntries", "asList", "addAll", "join", "stream", "equals", "contentEquals", "hashCode", "toString", "invoke", "newInstance"
+    )
+
+    /** What a call that is not followed may have written to is no longer known. Only arrays that it takes as such are. */
+    fun forgetArrays(ctx: ExecutionContext, sig: QualifiedMethodSignature, params: Array<StackValue>) {
+        val owner = sig.declaringClassSignature.className
+        val name = sig.methodSignature.name
+        if (owner == "java/lang/reflect/Array") {
+            if (name.startsWith("set")) forgetArray(ctx, params[0], 1)
+            return
+        }
+        if (owner == "java/util/Arrays" || ((owner.startsWith("java/") || owner.startsWith("javax/")) && name in ARRAY_READERS)) return
+
+        sig.methodSignature.typeSignature.argumentTypes.forEachIndexed { i, type ->
+            var dimensions = 0
+            var element = type
+            while (element is ArrayTypeSignature) { dimensions++; element = element.componentType }
+            forgetArray(ctx, params[i], dimensions)
+        }
+    }
+
+    private fun forgetArray(ctx: ExecutionContext, value: StackValue, dimensions: Int) {
+        if (dimensions == 0 || value !is ReferenceValue || ctx.heapArea.isNull(value)) return
+        val array = ctx.heapArea.peek(value) as? SymbolicArray ?: return
+        // Rows can be in use elsewhere, so are to be forgotten themselves
+        val rows = if (dimensions > 1) array.storage.values.toList() else emptyList()
+        array.forget()
+        rows.forEach { forgetArray(ctx, it, dimensions - 1) }
+    }
+
+    //
     //  Lists, stacks and queues
     //
 

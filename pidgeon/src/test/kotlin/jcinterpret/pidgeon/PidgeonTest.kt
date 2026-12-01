@@ -58,6 +58,43 @@ class PidgeonTest {
     private fun exists(path: String) = Files.exists(root.resolve(path))
     private val main = "LMain;main([Ljava.lang.String;)V"
 
+    private val compare = ", \"compare\": true"
+    private fun comparison() = Files.readAllLines(root.resolve("similarity.csv")).map { it.replace("\"", "").split(",") }
+
+    @Test
+    fun `an unusually similar pair stands out`() {
+        val bodies = listOf(
+            "r = a.length;", "System.out.println(a[0]);", "r = a[0].length() * 3;", "String s = \"x\" + a.length; System.out.print(s);",
+            "int[] x = new int[a.length + 1]; x[0] = 4; r = x[0];", "r = Integer.parseInt(a[0]) % 7;", "System.err.println(System.getProperties());"
+        )
+        bodies.forEachIndexed { i, body -> project("p$i", body) }
+        val copied = "int n = 3; for (String s : a) { n = n * 31 + s.indexOf('q'); System.out.println(s.trim()); } r = n;"
+        project("x", copied)
+        project("y", copied.replace("n ", "other ").replace("r = n", "r = other").replace("(String s", "(String t").replace("s.", "t."))
+
+        assertEquals(emptyList<Failure>(), run(compare).failures)
+        val rows = comparison()
+        assertEquals(listOf("first", "second", "similarity", "standOut", "unusual"), rows.first())
+        assertEquals(36, rows.size - 1)
+        assertEquals(listOf("x", "y", "1.0000"), rows[1].take(3))
+        assertEquals("true", rows[1].last())
+    }
+
+    @Test
+    fun `few projects are compared without a verdict`() {
+        project("one", "r = a.length;")
+        project("two", "r = a.length;")
+        run(compare)
+        assertEquals(listOf("one", "two", "1.0000", "", "false"), comparison().last())
+    }
+
+    @Test
+    fun `projects are only compared if asked to`() {
+        project("one", "r = 1;")
+        run()
+        assertFalse(exists("similarity.csv"))
+    }
+
     @Test
     fun `traces and graphs are written`() {
         project("one", "if (a.length > 2) r = 1; else System.out.println(a.length);")

@@ -29,7 +29,13 @@ data class ConfigDocument (
     val languageLevel: String? = null,
 
     /** Whether to execute the `source` of projects, or the `bytecode` of class files found with it. */
-    val mode: String = "source"
+    val mode: String = "source",
+
+    /**
+     * Whether to compare the projects with each other, as submissions for the same task. The result is
+     * written to `similarity.csv` next to the output.
+     */
+    val compare: Boolean = false
 ) {
     init {
         require(maxRecursiveCalls >= 0) { "maxRecursiveCalls must not be negative" }

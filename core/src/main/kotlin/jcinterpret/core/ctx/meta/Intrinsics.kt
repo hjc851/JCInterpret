@@ -108,7 +108,7 @@ object Intrinsics {
     }
 
     fun cloneArray(ctx: ExecutionContext, array: SymbolicArray): ReferenceValue {
-        val copy = SymbolicArray(ctx.heapArea.nextId(), array.type as ArrayTypeSignature, array.storage.toMutableMap(), array.size, array.zeroed, array.elementSizes)
+        val copy = SymbolicArray(ctx.heapArea.nextId(), array.type as ArrayTypeSignature, array.storage.toMutableMap(), array.size, array.zeroed, array.elementSizes, array.exact)
         ctx.heapArea.storage[copy.id] = copy
         return copy.ref()
     }

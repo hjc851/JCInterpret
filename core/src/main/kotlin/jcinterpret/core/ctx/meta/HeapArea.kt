@@ -265,6 +265,12 @@ class HeapArea (
         storage[obj.id] = obj
     }
 
+    /** An array from elsewhere turned out to be of a subtype. */
+    fun narrowArray(ref: ReferenceValue, type: ArrayTypeSignature) {
+        val array = use(ref.id) as SymbolicArray
+        storage[ref.id] = SymbolicArray(array.id, type, array.storage, array.size, array.zeroed, array.elementSizes, array.exact)
+    }
+
     //
     //  Deref
     //
