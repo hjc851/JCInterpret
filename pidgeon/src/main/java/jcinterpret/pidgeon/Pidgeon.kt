@@ -30,6 +30,7 @@ import java.nio.file.StandardCopyOption
 import java.time.Duration
 import java.time.Instant
 import java.util.Collections
+import java.util.concurrent.ForkJoinPool
 import kotlin.system.exitProcess
 
 /** Something that could not be processed, leaving the rest to continue without it. */
@@ -97,8 +98,6 @@ private class Run(private val document: ConfigDocument, private val root: Path) 
     private val traceRoot = root.resolve(document.output)
     private val graphRoot = traceRoot.resolveSibling("graphs")
 
-    private val condenser = ExecutionGraphCondenser(0.9)
-
     init {
         require(Files.isDirectory(projectsRoot)) { "Unknown projects root $projectsRoot" }
         for (library in document.globalLibraries) require(Files.exists(root.resolve(library))) { "Unknown library $library" }
@@ -108,9 +107,9 @@ private class Run(private val document: ConfigDocument, private val root: Path) 
     /** Runs [action], noting a failure of any kind other than running out of memory. */
     private fun <T> attempt(project: String, entryPoint: String?, action: () -> T): T? = try {
         action()
-    } catch (e: OutOfMemoryError) {
-        throw e
     } catch (e: Throwable) {
+        // Which other threads report by way of other exceptions
+        generateSequence(e) { it.cause }.firstOrNull { it is OutOfMemoryError }?.let { throw it }
         val origin = e.stackTrace.firstOrNull()?.let { " at $it" } ?: ""
         failures.add(Failure(project, entryPoint, "$e$origin"))
         null
@@ -237,21 +236,37 @@ private class Run(private val document: ConfigDocument, private val root: Path) 
         if (recorded.executionTraces.isEmpty()) return
 
         println("Building graphs of $id ${recorded.entryPoint} (${recorded.executionTraces.size} traces)")
-        val models = condenser.condense(recorded.executionTraces.size) {
-            TraceModelBuilder.build(id, it, recorded.executionTraces[it])
-        }
-        println("\tCondensed to ${models.size}")
+        val build = { i: Int -> TraceModelBuilder.build(id, i, recorded.executionTraces[i]) }
+
+        // How many graphs there is room for at a time depends on how large they are
+        val largest = recorded.executionTraces.maxOf { it.records.size }.toLong() * GRAPH_BYTES_PER_RECORD
+        val room = (Runtime.getRuntime().maxMemory() / 2 / largest.coerceAtLeast(1)).coerceIn(1, Runtime.getRuntime().availableProcessors().toLong()).toInt()
+
+        val condensed = ExecutionGraphCondenser(0.9, room).condenseIndices(recorded.executionTraces.size, build)
+        println("\tCondensed to ${condensed.size}")
 
         writeDirectory(target) { directory ->
             DocumentUtils.writeJson(
                 directory.resolve("manifest.json"),
-                GraphManifest(id, recorded.entryPoint.toString(), models.mapIndexed { i, model -> i.toString() to model.weight }.toMap())
+                GraphManifest(id, recorded.entryPoint.toString(), condensed.mapIndexed { i, (_, weight) -> i.toString() to weight }.toMap())
             )
 
-            models.indices.toList().parallelStream().forEach { i ->
-                val graph = GraphExport.limitDepth(models[i].model.ex.graph.toSerializable())
-                DocumentUtils.writeJson(directory.resolve("$i-pidg.json"), graph)
+            val pool = ForkJoinPool(room)
+            try {
+                pool.submit {
+                    condensed.indices.toList().parallelStream().forEach { i ->
+                        val graph = GraphExport.limitDepth(build(condensed[i].first).ex.graph.toSerializable())
+                        DocumentUtils.writeJson(directory.resolve("$i-pidg.json"), graph)
+                    }
+                }.get()
+            } finally {
+                pool.shutdown()
             }
         }
+    }
+
+    private companion object {
+        /** About what the graph of a trace takes, along with what is needed to write it out. */
+        const val GRAPH_BYTES_PER_RECORD = 4000
     }
 }

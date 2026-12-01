@@ -53,16 +53,7 @@ object ElementMatcher {
             val lsig = lhs.getAttribute<QualifiedMethodSignature>(METHODSIGNATURE)
             val rsig = rhs.getAttribute<QualifiedMethodSignature>(METHODSIGNATURE)
 
-            if (lsig == rsig) return 1
-
-            if (lsig.declaringClassSignature == rsig.declaringClassSignature &&
-                    lsig.methodSignature.name == rsig.methodSignature.name) return 1
-
-            if (lsig.methodSignature.name == rsig.methodSignature.name ||
-                    lsig.methodSignature.name.startsWith(rsig.methodSignature.name) ||
-                    rsig.methodSignature.name.startsWith(lsig.methodSignature.name)) return 1
-
-            if (lsig.methodSignature.typeSignature.returnType == rsig.methodSignature.typeSignature.returnType) return 1
+            if (matchCalls(lsig, rsig)) return 1
         }
 
         if (lhs.isData() && rhs.isData()) {
@@ -100,25 +91,29 @@ object ElementMatcher {
         return 0
     }
 
+    fun matchCalls(lsig: QualifiedMethodSignature, rsig: QualifiedMethodSignature): Boolean {
+        if (lsig == rsig) return true
+
+        val lname = lsig.methodSignature.name
+        val rname = rsig.methodSignature.name
+        if (lname.startsWith(rname) || rname.startsWith(lname)) return true
+
+        return lsig.methodSignature.typeSignature.returnType == rsig.methodSignature.typeSignature.returnType
+    }
+
+    /** The number of things an object is made of and the types of those, if there are any. */
+    fun composition(node: Node): Pair<Int, Set<TypeSignature?>>? {
+        val owned = node.getEnteringEdgeSet<Edge>().filter { it.isAggregation() }
+        if (owned.isEmpty()) return null
+        return owned.size to owned.map { it.getOpposite<Node>(node).getAttribute<TypeSignature?>(TYPE) }.toSet()
+    }
+
+    /** Whether two objects are made of as many things, with those of the right being of types that the left has too. */
+    fun compareComposition(lhs: Pair<Int, Set<TypeSignature?>>, rhs: Pair<Int, Set<TypeSignature?>>) =
+        lhs.first == rhs.first && lhs.second.containsAll(rhs.second)
+
     fun compareComposition(lhs: Node, rhs: Node): Boolean {
-
-        val lownerships = lhs.getEnteringEdgeSet<Edge>()
-            .filter { it.isAggregation() }
-            .map { it.getOpposite<Node>(lhs) }
-
-        val rownerships = rhs.getEnteringEdgeSet<Edge>()
-            .filter { it.isAggregation() }
-            .map { it.getOpposite<Node>(rhs) }
-
-        if (lownerships.isEmpty() && rownerships.isEmpty()) return false
-        if (lownerships.size != rownerships.size) return false
-
-        val ltypes = lownerships.map { it.getAttribute<TypeSignature>(TYPE) }.toSet()
-        val rtypes = rownerships.map { it.getAttribute<TypeSignature>(TYPE) }.toSet()
-
-        val overlap = ltypes.union(rtypes)
-
-        return ltypes.size == overlap.size
+        return compareComposition(composition(lhs) ?: return false, composition(rhs) ?: return false)
     }
 
     fun compareTypes(ltype: TypeSignature, rtype: TypeSignature): Boolean {

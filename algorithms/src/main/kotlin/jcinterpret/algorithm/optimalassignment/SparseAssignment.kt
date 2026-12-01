@@ -10,40 +10,39 @@ object SparseAssignment {
 
     /** Minimises the cost, where an item that is not assigned costs 1. Costs are from 0 up to 1. */
     fun minimise(candidates: List<Candidate>): List<Candidate> {
-        val parents = HashMap<Int, Int>()
-        fun find(x: Int): Int {
-            var root = x
-            while (parents.getOrPut(root) { root } != root) root = parents.getValue(root)
-            var node = x
-            while (node != root) node = parents.put(node, root)!!
-            return root
-        }
-
-        // Right items are told apart from left ones by being negative
-        for (candidate in candidates) parents[find(candidate.left)] = find(-1 - candidate.right)
-
-        return candidates.groupBy { find(it.left) }.values.flatMap { solve(it) }
+        val lefts = candidates.map { it.left }.distinct().toIntArray()
+        val rights = candidates.map { it.right }.distinct().toIntArray()
+        val costs = candidates.associateBy { it.left to it.right }
+        return minimise(lefts, rights) { l, r -> costs[l to r]?.cost ?: 1.0 }
     }
 
-    private fun solve(group: List<Candidate>): List<Candidate> {
-        if (group.size == 1) return group
-
-        val lefts = group.map { it.left }.distinct()
-        val rights = group.map { it.right }.distinct()
-        val row = lefts.withIndex().associate { it.value to it.index }
-        val column = rights.withIndex().associate { it.value to it.index }
-
-        val costs = Array(lefts.size) { DoubleArray(rights.size) { 1.0 } }
-        val byPosition = HashMap<Pair<Int, Int>, Candidate>()
-        for (candidate in group) {
-            val position = row.getValue(candidate.left) to column.getValue(candidate.right)
-            costs[position.first][position.second] = candidate.cost
-            byPosition[position] = candidate
+    /** The same, where any pair that costs less than 1 is a candidate. */
+    fun minimise(lefts: IntArray, rights: IntArray, cost: (Int, Int) -> Double): List<Candidate> {
+        // Costs are not kept while finding the groups, of which each takes less space than all of them
+        val parents = IntArray(lefts.size + rights.size) { it }
+        fun find(x: Int): Int {
+            var node = x
+            while (parents[node] != node) {
+                parents[node] = parents[parents[node]]
+                node = parents[node]
+            }
+            return node
         }
+        for (l in lefts.indices) for (r in rights.indices)
+            if (find(l) != find(lefts.size + r) && cost(lefts[l], rights[r]) < 1.0) parents[find(l)] = find(lefts.size + r)
+
+        val columns = rights.indices.groupBy { find(lefts.size + it) }
+        return lefts.indices.groupBy { find(it) }.flatMap { (group, rows) -> columns[group]?.let { solve(rows.map { lefts[it] }, it.map { rights[it] }, cost) }.orEmpty() }
+    }
+
+    private fun solve(lefts: List<Int>, rights: List<Int>, cost: (Int, Int) -> Double): List<Candidate> {
+        val costs = Array(lefts.size) { l -> DoubleArray(rights.size) { r -> cost(lefts[l], rights[r]) } }
 
         return OptimalAssignmentAlgorithmFactory.execute(costs)
             .withIndex()
-            .mapNotNull { (l, r) -> byPosition[l to r] }
+            .filter { (l, r) -> r in rights.indices && l in lefts.indices }
+            .map { (l, r) -> Candidate(lefts[l], rights[r], cost(lefts[l], rights[r])) }
+            .filter { it.cost < 1.0 }
     }
 
     /** Assigns as many items as possible (Hopcroft and Karp). Returns the right item of each left one, or -1. */
@@ -51,6 +50,13 @@ object SparseAssignment {
         val rightOf = IntArray(neighbours.size) { -1 }
         val leftOf = IntArray(rights) { -1 }
         val distance = IntArray(neighbours.size)
+
+        // Most can be assigned straight away, which leaves less to search for
+        for (l in neighbours.indices) for (r in neighbours[l]) if (leftOf[r] == -1) {
+            leftOf[r] = l
+            rightOf[l] = r
+            break
+        }
 
         fun layer(): Boolean {
             val queue = ArrayDeque<Int>()
