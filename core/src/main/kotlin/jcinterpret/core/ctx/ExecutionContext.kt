@@ -37,6 +37,10 @@ class ExecutionContext (
     val conditions: PathConditions = PathConditions(),
     var instructionCount: Int = 0
 ) {
+    /** What ended this path, if that was something that is not supported. */
+    var unsupported: UnsupportedLanguageFeature? = null
+        private set
+
     val currentFrame: ExecutionFrame
         get() = frames.peek()
 
@@ -74,6 +78,12 @@ class ExecutionContext (
 
             } catch (e: JavaFault) {
                 raise(heapArea.allocateObject(this, ClassTypeSignature(e.type)).ref())
+
+            } catch (e: UnsupportedLanguageFeature) {
+                // Other paths may not get to it
+                unsupported = e
+                records.add(TraceRecord.Truncated("Unsupported: ${e.msg}"))
+                break@execution
 
             } catch (e: HaltException) {
                 records.add(TraceRecord.Halt(e.msg))

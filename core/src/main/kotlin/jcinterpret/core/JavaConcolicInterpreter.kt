@@ -1,5 +1,6 @@
 package jcinterpret.core
 
+import jcinterpret.core.control.UnsupportedLanguageFeature
 import jcinterpret.core.ctx.ExecutionContext
 import jcinterpret.core.ctx.ExecutionContextCloner
 import jcinterpret.core.ctx.frame.ExecutionFrame
@@ -70,8 +71,13 @@ class JavaConcolicInterpreter internal constructor () {
 
     fun execute(): List<ExecutionTrace> = mutableListOf<ExecutionTrace>().also { traces -> execute { traces.add(it) } }
 
-    /** Gives each trace to [consumer] as soon as the path has ended, without keeping it. */
+    /** What ended some of the paths, if anything that they got to is not supported. */
+    var unsupported: UnsupportedLanguageFeature? = null
+        private set
+
+    /** Gives each trace to [consumer] as soon as the path has ended, without keeping it. Fails if none could be followed to its end. */
     fun execute(consumer: (ExecutionTrace) -> Unit) {
+        var followed = false
         while (pending.isNotEmpty()) {
             // The oldest of those that start with what was taken the least
             val next = pending.removeAt(pending.indices.minBy { count(pending[it].site, pending[it].truth) })
@@ -82,7 +88,9 @@ class JavaConcolicInterpreter internal constructor () {
                 pending.removeAt(pending.indices.maxBy { count(pending[it].site, pending[it].truth) })
             }
             consumer(next.ctx.execute())
+            next.ctx.unsupported.let { if (it == null) followed = true else unsupported = unsupported ?: it }
         }
+        if (!followed) unsupported?.let { throw it }
     }
 }
 

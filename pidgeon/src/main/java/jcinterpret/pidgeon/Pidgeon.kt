@@ -243,6 +243,7 @@ private class Run(private val document: ConfigDocument, private val root: Path) 
             }
         }
         if (interpreter.budgetExhausted) println("${project.id} $sig: has more paths than the ${config.maxPaths} explored")
+        interpreter.unsupported?.let { println("${project.id} $sig: some paths were cut short: ${it.msg}") }
         if (truncated > 0) println("${project.id} $sig: $truncated of $paths paths were cut short by a limit")
     }
 

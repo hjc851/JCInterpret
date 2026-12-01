@@ -8,6 +8,11 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.DynamicTest.dynamicTest
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestFactory
+import org.objectweb.asm.ClassWriter
+import org.objectweb.asm.ConstantDynamic
+import org.objectweb.asm.Handle
+import org.objectweb.asm.Label
+import org.objectweb.asm.Opcodes
 import java.nio.file.Files
 import javax.tools.ToolProvider
 
@@ -90,6 +95,45 @@ class PathBudgetTest {
             assertEquals(3, ways.toSet().size, engine)
             assertEquals((1..5).toSet(), traces.flatMap { reached(it) }.toSet() - 0, engine)
         }
+    }
+
+    /** A class whose main gets to a constant that is not supported, either always or only if there is an argument. */
+    private fun runUnsupported(always: Boolean): List<ExecutionTrace> {
+        val directory = Files.createTempDirectory("unsupported")
+        try {
+            val writer = ClassWriter(ClassWriter.COMPUTE_FRAMES)
+            writer.visit(Opcodes.V17, Opcodes.ACC_PUBLIC, "T", null, "java/lang/Object", null)
+            writer.visitField(Opcodes.ACC_STATIC, "r", "I", null, null)
+            writer.visitMethod(Opcodes.ACC_PUBLIC or Opcodes.ACC_STATIC, "main", "([Ljava/lang/String;)V", null, null).apply {
+                fun put(value: Int) { visitInsn(Opcodes.ICONST_0 + value); visitFieldInsn(Opcodes.PUTSTATIC, "T", "r", "I") }
+                fun fail() { visitLdcInsn(ConstantDynamic("k", "I", Handle(Opcodes.H_INVOKESTATIC, "T", "make", "()I", false))); visitInsn(Opcodes.POP) }
+                val end = Label()
+                visitCode()
+                put(1)
+                visitVarInsn(Opcodes.ALOAD, 0); visitInsn(Opcodes.ARRAYLENGTH); visitJumpInsn(Opcodes.IFEQ, end)
+                fail()
+                visitLabel(end)
+                if (always) fail()
+                put(2)
+                visitInsn(Opcodes.RETURN); visitMaxs(0, 0); visitEnd()
+            }
+            Files.write(directory.resolve("T.class"), writer.toByteArray())
+            return InterpreterHarness.runBytecode("T", directory)
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `what is not supported only ends the paths that get to it`() {
+        val (cut, rest) = runUnsupported(false).partition { t -> t.records.filterIsInstance<TraceRecord.Truncated>().any { it.reason.startsWith("Unsupported: ") } }
+        assertEquals(listOf(1), reached(cut.single()))
+        assertEquals(listOf(1, 2), reached(rest.single()))
+    }
+
+    @Test
+    fun `a program of which no path could be followed fails`() {
+        assertThrows(jcinterpret.core.control.UnsupportedLanguageFeature::class.java) { runUnsupported(true) }
     }
 
     @Test
