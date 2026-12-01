@@ -111,10 +111,20 @@ class SymbolicArray (
     type: ArrayTypeSignature,
     val storage: MutableMap<StackValue, StackValue>,
     val size: StackValue,
-    val zeroed: Boolean = false,
+    zeroed: Boolean = false,
     /** For an array of arrays, the sizes of elements that have not been created yet. */
     var elementSizes: List<StackValue>? = null
 ): ObjectType(id, type, mutableMapOf()) {
+    var zeroed = zeroed
+        private set
+
+    /** Something may have assigned any of the elements. */
+    fun forget() {
+        storage.clear()
+        elementSizes = null
+        zeroed = false
+    }
+
     override val lookupType: ClassTypeSignature
         get() = ClassTypeSignature.OBJECT
 

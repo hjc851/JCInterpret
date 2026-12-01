@@ -367,6 +367,11 @@ object ASTDecoder {
                 return listOf(get_captured(variable.variableDeclaration, enclosingType(node)))
         }
 
+        // A constant of a class is compiled as its value, without the class being used
+        val constant = (node as? Name)?.let { variable(it) }?.variableDeclaration
+            ?.takeIf { it.isField && Modifier.isStatic(it.modifiers) }?.let { field -> field.constantValue?.let { it to field } }
+        if (constant != null) return listOf(constant(constant.first, typeOf(constant.second.type)))
+
         val (locate, place) = place(frame, node)
         val declared = variable(node)?.variableDeclaration?.type
         val actual = variable(node)?.type
@@ -469,10 +474,10 @@ object ASTDecoder {
             PrefixExpression.Operator.PLUS -> frame.run(decode_expr(node.operand), convert(typeOf(node.resolveTypeBinding())))
 
             PrefixExpression.Operator.MINUS ->
-                frame.run(decode_expr(node.operand), push(StackInt(-1)), binary(BinaryOperator.MUL, primitive(node.operand), StackType.INT))
+                frame.run(decode_expr(node.operand), constant(-1, PrimitiveTypeSignature.INT), binary(BinaryOperator.MUL, primitive(node.operand), StackType.INT))
 
             PrefixExpression.Operator.COMPLEMENT ->
-                frame.run(decode_expr(node.operand), push(StackInt(-1)), binary(BinaryOperator.XOR, primitive(node.operand), StackType.INT))
+                frame.run(decode_expr(node.operand), constant(-1, PrimitiveTypeSignature.INT), binary(BinaryOperator.XOR, primitive(node.operand), StackType.INT))
 
             else -> unsupported(node)
         }

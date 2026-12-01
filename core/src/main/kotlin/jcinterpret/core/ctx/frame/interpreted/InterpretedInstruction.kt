@@ -36,7 +36,26 @@ class decode_stmt(val stmt: Statement): InterpretedInstruction() {
 }
 
 class decode_expr(val expr: Expression): InterpretedInstruction() {
-    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) = ASTDecoder.decode(ctx, frame, expr)
+    /**
+     * What an expression is decoded to says nothing of the path, so is kept unless decoding does more than
+     * schedule instructions.
+     */
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
+        val decoded = ctx.interpreter.decoded
+        decoded[expr]?.let { frame.schedule(it); return }
+
+        val instructions = frame.instructions.size
+        val operands = frame.operands.size
+        val control = frame.control.size
+        val scopes = frame.locals.scopes.size
+        ASTDecoder.decode(ctx, frame, expr)
+
+        if (frame.operands.size != operands || frame.control.size != control || frame.locals.scopes.size != scopes) return
+        val scheduled = frame.instructions.subList(instructions, frame.instructions.size).toTypedArray()
+        // Constants are told apart by identity, so each execution has to make its own
+        if (scheduled.none { it is push && it.value is ConcreteValue<*> }) decoded[expr] = scheduled
+    }
+
     override fun toString() = "decode $expr"
 }
 
@@ -562,7 +581,7 @@ class foreach_start(val node: EnhancedForStatement, val labels: Set<String>): In
         // A collection holds what the program is seen to add to it
         frame.pop()
         val added = Intrinsics.elementsOf(ctx, ref)
-        frame.run(if (added.isEmpty()) foreach_unknown(node, labels, ref, 0) else foreach_known(node, labels, added))
+        frame.run(if (added == null) foreach_unknown(node, labels, ref, 0) else foreach_known(node, labels, added))
     }
 
     companion object {

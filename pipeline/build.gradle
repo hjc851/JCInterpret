@@ -6,6 +6,9 @@ plugins {
 dependencies {
     implementation "org.jetbrains.kotlin:kotlin-stdlib"
 
+    implementation 'com.caucho:hessian:4.0.63'
+    implementation project(':signatures')
+
     implementation project(':algorithms')
     implementation project(':core')
     implementation project(':entry')

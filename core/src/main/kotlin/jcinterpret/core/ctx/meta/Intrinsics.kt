@@ -59,6 +59,11 @@ object Intrinsics {
         if (sig.declaringClassSignature == ITERATOR) when (sig.methodSignature.toString()) {
             "hasNext()Z" -> return recorded(sig, ::hasNext)
             "next()Ljava/lang/Object;" -> return recorded(sig, ::next)
+            // Which of the elements is gone is not followed
+            "remove()V" -> return { c, self, _ ->
+                position(c, self)?.let { Library.forget(c, it.iterator.load(ITERATOR, COLLECTION, ClassTypeSignature.OBJECT, c) as ReferenceValue) }
+                false
+            }
         }
 
         if (sig.declaringClassSignature == ENUM && name == "valueOf") return { c, _, params ->
@@ -99,7 +104,7 @@ object Intrinsics {
         if (name == "clone" && sig.declaringClassSignature == ClassTypeSignature.OBJECT)
             return { c, self, _ -> (c.heapArea.peek(self!!) as? SymbolicArray)?.let { push(c, cloneArray(c, it)) } ?: false }
 
-        return null
+        return if (isLibrary) Library.find(descriptor) else null
     }
 
     fun cloneArray(ctx: ExecutionContext, array: SymbolicArray): ReferenceValue {
@@ -172,18 +177,19 @@ object Intrinsics {
     private val ITERATOR = ClassTypeSignature("java/util/Iterator")
     private const val ELEMENTS = "\$elements"
     private const val INDEX = "\$index"
+    private const val COLLECTION = "\$collection"
 
     private val ADDERS = setOf("add", "addFirst", "addLast", "addElement", "offer", "offerFirst", "offerLast", "push")
 
     /** What the program has been seen to add to a collection. */
-    fun elementsOf(ctx: ExecutionContext, collection: ReferenceValue): List<StackValue> =
-        ctx.records.callsOn(collection)
+    fun elementsOf(ctx: ExecutionContext, collection: ReferenceValue): List<StackValue>? =
+        if (Library.isFollowed(ctx, collection)) Library.elementsOf(ctx, collection) else ctx.records.callsOn(collection)
             .filter { it.method.methodSignature.name in ADDERS }
             .mapNotNull { it.params.lastOrNull() }
+            .ifEmpty { null }
 
     private fun iterator(ctx: ExecutionContext, self: ReferenceValue?, params: Array<StackValue>): Boolean {
-        val elements = elementsOf(ctx, self!!)
-        if (elements.isEmpty()) return false
+        val elements = elementsOf(ctx, self!!) ?: return false
 
         val array = ctx.heapArea.allocateArray(ClassTypeSignature.OBJECT.boxToArray(1), StackInt(elements.size))
         elements.forEachIndexed { i, element -> array.put(StackInt(i), element) }
@@ -191,6 +197,7 @@ object Intrinsics {
         val iterator = ctx.heapArea.allocateObject(ctx, ITERATOR) as ConcreteObject
         iterator.store(ITERATOR, ELEMENTS, array.type, array.ref(), ctx)
         iterator.store(ITERATOR, INDEX, PrimitiveTypeSignature.INT, StackInt(0), ctx)
+        iterator.store(ITERATOR, COLLECTION, ClassTypeSignature.OBJECT, self, ctx)
         return push(ctx, iterator.ref())
     }
 

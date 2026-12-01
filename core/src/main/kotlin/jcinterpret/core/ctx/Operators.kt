@@ -355,7 +355,7 @@ object Operators {
     }
 
     /** An array of a subclass can be used as one of its superclass, but not hold what that could. */
-    private fun checkStore(ctx: ExecutionContext, array: SymbolicArray, value: StackValue) {
+    fun checkStore(ctx: ExecutionContext, array: SymbolicArray, value: StackValue) {
         // The element type of an array from elsewhere is only an upper bound, that says nothing of what it accepts
         if (!array.zeroed || value !is ReferenceValue || ctx.heapArea.isNull(value)) return
         val obj = ctx.heapArea.peek(value)

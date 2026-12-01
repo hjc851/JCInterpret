@@ -15,7 +15,7 @@ class RecordList private constructor(
     private class Calls(val before: Calls?, val call: TraceRecord.InstanceLibraryMethodCall)
 
     /** Records that no longer change, following those before them. */
-    private class Segment(val before: Segment?, val records: Array<TraceRecord>, val size: Int)
+    private class Segment(val before: Segment?, val content: RecordSegment, val size: Int)
 
     private var own = ArrayList<TraceRecord>()
 
@@ -31,32 +31,22 @@ class RecordList private constructor(
         generateSequence(calls[ref]) { it.before }.map { it.call }.toList().asReversed()
 
     fun fork(): RecordList {
-        if (own.isNotEmpty()) {
-            shared = Segment(shared, own.toTypedArray(), size)
-            own = ArrayList()
-        }
+        share()
         return RecordList(shared, HashMap(calls))
     }
 
-    /** All of the records, once there will be no more. */
-    fun seal(): MutableList<TraceRecord> {
-        val all = arrayOfNulls<TraceRecord>(size)
-        var end = size
-        fun put(records: Array<out Any?>, count: Int) {
-            end -= count
-            System.arraycopy(records, 0, all, end, count)
-        }
-        put(own.toTypedArray(), own.size)
-        var segment = shared
-        while (segment != null) {
-            put(segment.records, segment.records.size)
-            segment = segment.before
-        }
-
+    private fun share() {
+        if (own.isEmpty()) return
+        shared = Segment(shared, RecordSegment(own.toTypedArray()), size)
         own = ArrayList()
+    }
+
+    /** All of the records, once there will be no more. */
+    fun seal(): Array<RecordSegment> {
+        share()
+        val all = generateSequence(shared) { it.before }.map { it.content }.toList().asReversed().toTypedArray()
         shared = null
         calls.clear()
-        @Suppress("UNCHECKED_CAST")
-        return ArrayList<TraceRecord>(all.asList() as List<TraceRecord>)
+        return all
     }
 }
