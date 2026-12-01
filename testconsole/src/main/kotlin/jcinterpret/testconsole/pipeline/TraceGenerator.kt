@@ -9,7 +9,7 @@ import jcinterpret.core.descriptors.DescriptorLibraryFactory
 import jcinterpret.core.descriptors.UnresolvableDescriptorException
 import jcinterpret.core.descriptors.qualifiedSignature
 import jcinterpret.core.source.SourceLibraryFactory
-import jcinterpret.core.trace.EntryPointExecutionTraces
+import jcinterpret.pipeline.TraceStore
 import jcinterpret.document.ConfigDocument
 import jcinterpret.document.DocumentUtils
 import jcinterpret.entry.EntryPointFinder
@@ -181,15 +181,8 @@ object TraceGenerator {
 
                     for ((entry, traces) in result) {
                         val msig = entry.binding.qualifiedSignature()
-                        val fout = projDir.resolve(msig.toString().replace("/", ".") + ".ser")
-                        Files.createFile(fout)
-
-                        val document = EntryPointExecutionTraces (
-                            msig,
-                            traces.toTypedArray()
-                        )
-
-                        DocumentUtils.writeObject(fout, document)
+                        val fout = projDir.resolve(msig.toString().replace("/", ".") + TraceStore.EXTENSION)
+                        TraceStore.Writer(fout, msig).use { store -> traces.forEach { store.add(it) } }
                     }
 
                 } catch (e: UnsupportedLanguageFeature) {

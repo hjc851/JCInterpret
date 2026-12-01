@@ -66,10 +66,10 @@ data class BinaryOperationValue (val lhs: StackValue, val rhs: StackValue, overr
 
 interface Operator: Serializable
 
-object NotOperator: Operator
-object ConcatOperator: Operator
-object CastOperator: Operator
-object StringifyOperator: Operator
+object NotOperator: Operator { private fun readResolve(): Any = NotOperator }
+object ConcatOperator: Operator { private fun readResolve(): Any = ConcatOperator }
+object CastOperator: Operator { private fun readResolve(): Any = CastOperator }
+object StringifyOperator: Operator { private fun readResolve(): Any = StringifyOperator }
 
 enum class BinaryOperator(val op: String): Operator {
     ADD("+"),

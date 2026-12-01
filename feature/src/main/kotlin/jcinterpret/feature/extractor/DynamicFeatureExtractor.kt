@@ -4,7 +4,6 @@ import jcinterpret.core.ctx.meta.HeapArea
 import jcinterpret.core.memory.heap.*
 import jcinterpret.core.memory.stack.Operator
 import jcinterpret.core.memory.stack.StackReference
-import jcinterpret.core.trace.EntryPointExecutionTraces
 import jcinterpret.core.trace.ExecutionTrace
 import jcinterpret.core.trace.TraceRecord
 import jcinterpret.document.DocumentUtils
@@ -16,6 +15,7 @@ import jcinterpret.graph.execution.NodeAttributeKeys
 import jcinterpret.graph.execution.NodeType
 import jcinterpret.graph.serialization.GraphSerializationAdapter
 import jcinterpret.graph.serialization.toGraph
+import jcinterpret.pipeline.TraceStore
 import jcinterpret.signature.*
 import jcinterpret.testconsole.features.featureset.FeatureSet
 import jcinterpret.testconsole.features.featureset.NumericFeature
@@ -57,11 +57,10 @@ class DynamicFeatureExtractor (
                 CompletableFuture.runAsync (Runnable {
                     val id = project.fileName.toString()
                     val traceSetFiles = Files.list(project)
-                        .filter { !Files.isDirectory(it) && !Files.isHidden(it) && it.fileName.toString().endsWith(".ser") }
+                        .filter { TraceStore.isStore(it) }
                         .use { it.toList() }
 
-                    for (traceSetPath in traceSetFiles) {
-                        val eptraces = DocumentUtils.readObject(traceSetPath, EntryPointExecutionTraces::class)
+                    for (traceSetPath in traceSetFiles) TraceStore.open(traceSetPath).use { eptraces ->
                         val epsig = eptraces.entryPoint.toString().replace("/", ".")
                             .replace("\"", ".")
 
@@ -70,8 +69,7 @@ class DynamicFeatureExtractor (
 
                         val branchf = if (extractBranching) {
                             CompletableFuture.runAsync(Runnable {
-                                val records = eptraces.executionTraces.map { it.records }
-                                val cgraph = ConditionalGraphBuilder.build(records)
+                                val cgraph = ConditionalGraphBuilder.build(eptraces.decisions())
 
                                 val features = featuresForConditionalGraph(cgraph)
                                 epfs.addAll(features)
@@ -82,8 +80,8 @@ class DynamicFeatureExtractor (
 
                         val execf = if (extractTrace) {
                             CompletableFuture.runAsync(Runnable {
-                                val allTraceFeatures = Stream.of(*eptraces.executionTraces).parallel()
-                                    .map { featuresForTrace(it) }
+                                val allTraceFeatures = IntStream.range(0, eptraces.size).parallel()
+                                    .mapToObj { featuresForTrace(eptraces[it]) }
                                     .toList()
 
                                 val aggregatedFeatures = aggregateFeatures(allTraceFeatures)
@@ -194,7 +192,8 @@ class DynamicFeatureExtractor (
         val features = mutableListOf<NumericFeature>()
 
         val records = trace.records
-            .filter { it !is TraceRecord.DefaultStaticFieldValue }
+            // Where a path was cut short says nothing of the program
+            .filter { it !is TraceRecord.DefaultStaticFieldValue && it !is TraceRecord.Truncated }
 
         //
         //  NGrams
@@ -652,7 +651,7 @@ class DynamicFeatureExtractor (
                 }
 
                 NodeType.OPERATOR -> {
-                    "Op" + this.getAttribute<Operator>(NodeAttributeKeys.OPERATOR)
+                    "Op" + this.getAttribute<Operator>(NodeAttributeKeys.OPERATOR).let { (it as? Enum<*>)?.name ?: it.javaClass.simpleName }
                 }
 
                 NodeType.METHODCALL -> {
@@ -743,8 +742,8 @@ class DynamicFeatureExtractor (
         for ((featureName, rowIndex) in featureNameMap) {
             val scores = matrix[rowIndex]
 
-            val min = scores.min() ?: 0.0
-            val max = scores.max() ?: 0.0
+            val min = scores.minOrNull() ?: 0.0
+            val max = scores.maxOrNull() ?: 0.0
             val avg = scores.average()
             val median = scores.median() ?: 0.0
             val stddev = scores.stddev() ?: 0.0

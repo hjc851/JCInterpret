@@ -3,6 +3,7 @@ package jcinterpret.pipeline
 import com.caucho.hessian.io.Hessian2Input
 import com.caucho.hessian.io.Hessian2Output
 import jcinterpret.core.trace.ExecutionTrace
+import jcinterpret.core.trace.TraceRecord
 import jcinterpret.signature.QualifiedMethodSignature
 import jcinterpret.signature.SignatureParser
 import java.io.BufferedOutputStream
@@ -30,6 +31,12 @@ class TraceStore private constructor(private val file: ZipFile): Closeable {
     operator fun get(index: Int): ExecutionTrace =
         file.getInputStream(file.getEntry(index.toString())).buffered().use { Hessian2Input(it).readObject(ExecutionTrace::class.java) as ExecutionTrace }
 
+    /** What each path decided and how it ended, which is little enough to have of all of them at once. */
+    fun decisions(): List<List<TraceRecord>> = (0 until size).map { i ->
+        val records = this[i].records
+        records.filterIndexed { k, record -> record is TraceRecord.Assertion || k == records.size - 1 }
+    }
+
     override fun close() = file.close()
 
     class Writer(path: Path, private val entryPoint: QualifiedMethodSignature): Closeable {
@@ -56,6 +63,8 @@ class TraceStore private constructor(private val file: ZipFile): Closeable {
     companion object {
         const val EXTENSION = ".traces"
         private const val SUMMARY = "summary"
+
+        fun isStore(path: Path) = Files.isRegularFile(path) && !Files.isHidden(path) && path.toString().endsWith(EXTENSION)
 
         fun open(path: Path) = TraceStore(ZipFile(path.toFile()))
     }

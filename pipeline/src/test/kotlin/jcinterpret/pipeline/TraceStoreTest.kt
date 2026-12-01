@@ -1,11 +1,18 @@
 package jcinterpret.pipeline
 
+import com.caucho.hessian.io.Hessian2Input
+import com.caucho.hessian.io.Hessian2Output
+import jcinterpret.core.memory.stack.*
+import jcinterpret.document.DocumentUtils
 import jcinterpret.graph.execution.GraphData
 import jcinterpret.signature.SignatureParser
 import jcinterpret.testkit.InterpreterHarness
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.Serializable
 import java.nio.file.Path
 
 class TraceStoreTest {
@@ -31,6 +38,19 @@ class TraceStoreTest {
                 // Which values are the same one shows in the graph
                 assertEquals(shape(TraceModelBuilder.build("p", i, traces[i]).ex.data), shape(TraceModelBuilder.build("p", i, store[i]).ex.data))
             }
+        }
+    }
+
+    @Test
+    fun `there is only one of null and of each operator, also once read`() {
+        for (value in listOf(StackNil, NotOperator, ConcatOperator, CastOperator, StringifyOperator)) {
+            val bytes = ByteArrayOutputStream()
+            Hessian2Output(bytes).apply { writeObject(value); flush() }
+            assertSame(value, Hessian2Input(ByteArrayInputStream(bytes.toByteArray())).readObject())
+
+            val file = directory.resolve("value.ser")
+            DocumentUtils.writeObject(file, value as Serializable)
+            assertSame(value, DocumentUtils.readObject(file, Serializable::class))
         }
     }
 
