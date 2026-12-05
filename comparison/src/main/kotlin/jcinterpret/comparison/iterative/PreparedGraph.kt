@@ -6,8 +6,10 @@ import jcinterpret.graph.execution.NodeType
 import org.graphstream.graph.Graph
 
 /** A graph in a form that is small and quick to compare, with as many others as there are. Does not refer to the graph. */
-class PreparedGraph(graph: GraphData, numbering: Kinds) {
+class PreparedGraph(source: GraphData, numbering: Kinds) {
     constructor(graph: Graph, numbering: Kinds): this(GraphData.of(graph), numbering)
+
+    private val graph = InputOutput.normalise(source)
 
     val size = graph.nodes.size
     val edgeCount = graph.edgeCount

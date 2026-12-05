@@ -86,6 +86,7 @@ class Kinds {
     inner class Values {
         private val known = IdentityHashMap<Any, Int>()
         private val texts = IdentityHashMap<StringValue, Text>()
+        private val bytes = Bytes()
 
         // Operands come first, without recursion as values can be very deep
         fun of(value: Any): Int {
@@ -112,6 +113,8 @@ class Kinds {
 
         private fun make(value: Any): Int {
             val kinds = this@Kinds
+            // What a program works out from the bytes it read is what other programs read as it is
+            bytes.read(value)?.let { return kinds.of(Key("symbol", it)) }
             return when (value) {
                 is BinaryOperationValue -> {
                     val l = known.getValue(value.lhs)
