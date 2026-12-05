@@ -99,7 +99,8 @@ private class Run(private val document: ConfigDocument, private val root: Path) 
         loggingEnabled = document.loggingEnabled,
         maxLoopExecutions = document.maxLoopExecutions,
         maxRecursiveCalls = document.maxRecursiveCalls,
-        maxPaths = document.maxPaths
+        maxPaths = document.maxPaths,
+        endlessInput = document.endlessInput
     )
 
     private val jdk = document.jdkHome?.let { Jdk.of(root.resolve(it)) } ?: Jdk.running

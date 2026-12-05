@@ -31,6 +31,7 @@ object Library {
             descriptor.isStatic && owner == "java/util/Arrays" -> arrays(sig)
             descriptor.isStatic && owner == "java/lang/System" && sig.methodSignature.name == "arraycopy" -> ::arraycopy
             descriptor.isStatic && owner == "java/util/Collections" -> collections(sig)
+            !descriptor.isStatic && owner in INPUT -> input(sig)
             !descriptor.isStatic && (owner.startsWith("java/util/") || owner == "java/lang/Iterable") -> list(sig)
             else -> pure(descriptor)
         }
@@ -162,6 +163,33 @@ object Library {
             target.put(StackInt(to + i), value)
         }
         return VOID
+    }
+
+    //
+    //  Input, if it does not run out
+    //
+
+    private val INPUT = setOf(
+        "java/util/Scanner", "java/util/StringTokenizer", "java/io/BufferedReader", "java/io/Reader", "java/io/InputStreamReader",
+        "java/io/InputStream", "java/io/FilterInputStream", "java/io/BufferedInputStream", "java/io/DataInputStream"
+    )
+    private val MORE = setOf("hasNext", "hasNextInt", "hasNextLong", "hasNextDouble", "hasNextLine", "hasMoreTokens", "hasMoreElements", "ready")
+
+    private fun input(sig: QualifiedMethodSignature): Model? {
+        val name = sig.methodSignature.name
+        val arguments = sig.methodSignature.typeSignature.argumentTypes
+        return when {
+            name in MORE && arguments.isEmpty() -> { ctx, _, _ -> if (ctx.config.endlessInput) result(true) else null }
+            // What is read into the buffer is not known, but there is as much as it asked for
+            name == "read" && arguments.isNotEmpty() && arguments[0] is ArrayTypeSignature -> read@{ ctx, _, params ->
+                if (!ctx.config.endlessInput) return@read null
+                val buffer = array(ctx, params[0]) ?: return@read null
+                val count = (if (params.size == 3) int(params[2]) else int(buffer.size))?.takeIf { it > 0 } ?: return@read null
+                forgetArrays(ctx, sig, params)
+                Result(StackInt(count))
+            }
+            else -> null
+        }
     }
 
     //

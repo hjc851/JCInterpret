@@ -35,7 +35,10 @@ data class ConfigDocument (
      * Whether to compare the projects with each other, as submissions for the same task. The result is
      * written to `similarity.csv` next to the output.
      */
-    val compare: Boolean = false
+    val compare: Boolean = false,
+
+    /** Whether input is taken to never run out, as described in `ExecutionConfig`. */
+    val endlessInput: Boolean = true
 ) {
     init {
         require(maxRecursiveCalls >= 0) { "maxRecursiveCalls must not be negative" }
