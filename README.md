@@ -65,6 +65,11 @@ Nodes match if they are of the same `Kinds`: operators and methods by what they 
 are, and objects by their class if it is of the library, or otherwise by what they consist of. Names chosen by the
 program make no difference.
 
+How a program reads and writes is not compared (`InputOutput`). Readers, writers and calls that only pass on what
+is read are dropped, so are whether there is more to read and what follows only from that. What is read comes
+from calls of one kind, as does what is written. Numbers and characters that a program parses from bytes itself
+are taken as read (`Bytes`). Otherwise the template that contest submissions read with decides how alike they are.
+
 Objects of the heap are shared by paths until used, so nothing may hold on to one across a fork. Expressions are
 decoded once for all paths. As values are told apart by identity, decoded instructions must not contain any.
 
@@ -79,6 +84,8 @@ decoded once for all paths. As values are told apart by identity, decoded instru
 - Other collections are taken to hold what the program is seen to add to them, or else their contents are symbolic.
 - Iterating does not notice that a collection was changed meanwhile.
 - Threads, `monitorenter` and assertions have no effect.
+- Pidgeon takes input to never run out (`endlessInput`): there is always more to read, and a buffer read into is
+  filled. Paths in which input ends are not explored, as they would otherwise be at each read.
 - Loops, recursion, instructions and paths are limited. Paths cut short contain a `Truncated` record.
 - What is not supported, or cannot be resolved, ends the path that gets to it with a `Truncated` record. An entry
   point only fails if that is so of all of its paths.
@@ -89,41 +96,66 @@ decoded once for all paths. As values are told apart by identity, decoded instru
 
 ## Evaluation
 
-Of `7aa2902`, with `maxLoopExecutions` 3, `maxPaths` 200 and `maxRecursiveCalls` 2. AUC is how often a copy scores
+Of `dd5edfc`, with `maxLoopExecutions` 3, `maxPaths` 200 and `maxRecursiveCalls` 2. AUC is how often a copy scores
 higher than a pair that is not one. Tokens are the plain alternative: sequences of 5, without names and literals.
 
-| Data | Programs run | Copies / others | AUC | Tokens |
-|---|---|---|---|---|
-| [IR-Plag](https://github.com/oscarkarnalim/sourcecodeplagiarismdataset) (Apache-2.0), exercises | 467 of 467 | 355 / 105 | 0.849 | 0.687 |
-| [Criminal Minds](https://zenodo.org/records/19115559) (CC BY 4.0), disguised by students | 37 of 45 | 27 / 261 | 0.993 | 0.975 |
-| The same, with its package names repaired | 43 of 45 | 33 / 342 | 0.994 | 0.982 |
-| [ConPlag](https://zenodo.org/records/7332790) (CC BY 4.0), contests, as submitted | 985 of 985 | 251 / 660 | 0.765 | 0.799 |
+| Data | Programs run | Copies / others | AUC | Before `InputOutput` | Tokens |
+|---|---|---|---|---|---|
+| [IR-Plag](https://github.com/oscarkarnalim/sourcecodeplagiarismdataset) (Apache-2.0), exercises | 467 of 467 | 355 / 105 | 0.851 | 0.849 | 0.687 |
+| [Criminal Minds](https://zenodo.org/records/19115559) (CC BY 4.0), disguised by students | 37 of 45 | 27 / 261 | 0.992 | 0.993 | 0.975 |
+| The same, with its package names repaired | 43 of 45 | 33 / 342 | 0.993 | 0.994 | 0.982 |
+| [ConPlag](https://zenodo.org/records/7332790) (CC BY 4.0), contests, as submitted | 985 of 985 | 251 / 660 | 0.855 | 0.765 | 0.799 |
 
 Those that were not run do not compile. One of each of the latter two only ran in part, as some of its paths get to
 something that is not resolved. The package names of Criminal Minds were only partly anonymised, which is repaired
 by replacing `edu.kit.kastel` with `edu.uni1.group` throughout.
 
-What is better than tokens beyond doubt is IR-Plag (95% interval of the difference 0.065 to 0.285). It is not decided
-for the repaired Criminal Minds (0.000 to 0.025) or ConPlag (-0.081 to 0.004, so likely worse). JPlag has an AUC of 0.966
-on the repaired Criminal Minds, by the scores that are published with it.
+95% intervals of the difference, by resampling exercises, programs or problems:
+
+- Better than tokens beyond doubt on IR-Plag (0.079 to 0.283). Likely on ConPlag (-0.004 to 0.115) and on the repaired
+  Criminal Minds (0.000 to 0.023). JPlag has an AUC of 0.966 on the latter, by the scores that are published with it.
+- Better than before on ConPlag (0.058 to 0.126), where copies that read input in another way than the original were
+  scored as if they were not copies. The others do not change (IR-Plag -0.029 to 0.037, Criminal Minds -0.004 to 0.001).
 
 By a fixed similarity of 0.55, and by `standOut` from 3.5. There is one copy at a time among the independent
-solutions, other than for ConPlag, where all there are for a problem are compared:
+solutions, other than for ConPlag, where all there are for a problem are compared. Before `InputOutput` in brackets:
 
 | Data | 0.55 catches / flags others | `unusual` catches / flags others |
 |---|---|---|
-| IR-Plag | 93% / 61% | 33% / 3.0% |
-| Criminal Minds, repaired | 88% / 2.2% | 97% / 2.2% |
-| ConPlag | 76% / 46% | 29% / 2.7% |
+| IR-Plag | 97% / 57% (93% / 61%) | 34% / 2.9% (33% / 3.0%) |
+| Criminal Minds, repaired | 85% / 2.2% (88% / 2.2%) | 88% / 4.4% (97% / 2.2%) |
+| ConPlag | 93% / 59% (76% / 46%) | 37% / 0.8% (29% / 2.7%) |
 
 So what is `unusual` is rarely wrong, but much is missed. Of the 7 exercises of IR-Plag there are 4 of which no copies
 are found at all, as independent solutions to them are as alike as the copies. Scores rank pairs to be looked at, and
-are no proof of copying.
+are no proof of copying. Criminal Minds has 10 independent solutions, so `standOut` depends on how they spread: they
+now differ a little more from each other, which halves how far 3 of its copies stand out.
 
-- These are not results on unseen data. ConPlag is what led to arrays being forgotten and to how paths are chosen,
-  and scores for all three had been seen before `standOut` was designed, the limit of which was not fitted to them.
+- These are not results on unseen data. ConPlag is what led to arrays being forgotten, to how paths are chosen and to
+  `InputOutput`, and scores for all three had been seen before `standOut` was designed, the limit of which was not
+  fitted to them.
 - Criminal Minds is small, and one of 45 pairs is 2.2%.
-- Of ConPlag, most programs have more than 200 paths, and 60% of all paths are cut short by a limit.
+- Of ConPlag, most programs have more than 200 paths, and 61% of all paths are cut short by a limit.
+
+### Copies made by a tool
+
+[SPPlagiarise](https://github.com/hjc851/SPPlagiarise) generated copies of 272 of the programs above: all of IR-Plag, the
+10 originals of Criminal Minds and 150 of ConPlag. Each was made in three ways, twice: renaming only, changing
+structure (declarations, loops, switches, extracting methods, expressions) at random, and every change everywhere. Every
+copy compiled, and each printed the same as its original and ended the same way for four inputs. Of 1,632 copies, 40
+of the last kind could not be made. Each is compared with its original, against the original and other independent
+solutions to the same task:
+
+| Data | Renamed | Changed | Everything | Tokens of everything |
+|---|---|---|---|---|
+| IR-Plag | 0.916 | 0.900 | 0.898 | 0.014 |
+| Criminal Minds | 1.000 | 1.000 | 1.000 | 0.738 |
+| ConPlag | 0.999 | 0.998 | 0.998 | 0.574 |
+
+These are AUCs. Every copy scores at least 0.84, and the median is 1.0 but for Criminal Minds with everything changed
+(0.92). On IR-Plag it is not 1, as 141 of 840 pairs of independent solutions score 1 as well: the exercises are small,
+and since `InputOutput` those that only differ in how they read are the same (102 before). Tokens find renamed copies
+as well, but by everything changed are worse than guessing.
 
 ## Tests
 
