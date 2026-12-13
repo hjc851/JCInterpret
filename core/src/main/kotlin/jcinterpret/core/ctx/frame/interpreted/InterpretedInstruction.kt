@@ -4,6 +4,7 @@ import jcinterpret.core.ctx.ExecutionContext
 import jcinterpret.core.ctx.Operators
 import jcinterpret.core.ctx.frame.Instruction
 import jcinterpret.core.ctx.meta.Intrinsics
+import jcinterpret.core.ctx.meta.Library
 import jcinterpret.core.descriptors.PrimitiveTypeDescriptor
 import jcinterpret.core.memory.heap.ConcreteObject
 import jcinterpret.core.memory.heap.ConcreteStringValue
@@ -132,7 +133,11 @@ sealed class Place {
     class Local(val name: String, override val type: TypeSignature): Place() {
         override val size get() = 0
         override fun load(ctx: ExecutionContext, frame: InterpretedExecutionFrame, operands: List<StackValue>) = frame.locals.resolve(name)
-        override fun store(ctx: ExecutionContext, frame: InterpretedExecutionFrame, operands: List<StackValue>, value: StackValue) = frame.locals.assign(name, value)
+        override fun store(ctx: ExecutionContext, frame: InterpretedExecutionFrame, operands: List<StackValue>, value: StackValue) {
+            // One declared in an earlier case of a switch is in scope in the later ones, though they skip its declaration
+            if (frame.locals.find(name) == null) frame.locals.allocate(name, ctx.descriptorLibrary.getDescriptor(type))
+            frame.locals.assign(name, value)
+        }
     }
 
     class Static(val owner: ClassTypeSignature, val name: String, override val type: TypeSignature): Place() {
@@ -358,6 +363,31 @@ class invoke_virtual(sig: QualifiedMethodSignature): invoke(sig) {
         val method = type.tryResolveVirtualMethod(sig.methodSignature)
             ?: ctx.classArea.getClass(sig.declaringClassSignature).resolveVirtualMethod(sig.methodSignature)
         method.invoke(ctx, self, parameters)
+    }
+}
+
+/**
+ * Calls a method that is not there, as for a fragment of a larger program, which is recorded as a call to a
+ * library. What it returns is not known, other than by its type.
+ */
+class invoke_missing(sig: QualifiedMethodSignature, val hasReceiver: Boolean): invoke(sig) {
+    override fun execute(ctx: ExecutionContext, frame: InterpretedExecutionFrame) {
+        val parameters = frame.pop(sig.methodSignature.typeSignature.argumentTypes.size).reversedArray()
+        val self = if (hasReceiver) receiver(ctx, frame) else null
+        self?.let { ctx.heapArea.dereference(it) }
+
+        val returnType = sig.methodSignature.typeSignature.returnType
+        val result: StackValue? = when {
+            returnType == PrimitiveTypeSignature.VOID -> null
+            else -> ctx.heapArea.allocateSymbolic(ctx, returnType)
+        }
+        if (result != null) {
+            frame.push(result)
+            ctx.records.add(TraceRecord.SynthesisedReturnValue(sig, result))
+        }
+        Library.forgetArrays(ctx, sig, parameters)
+        if (self == null) ctx.records.add(TraceRecord.StaticLibraryMethodCall(sig, parameters, result))
+        else ctx.records.add(TraceRecord.InstanceLibraryMethodCall(sig, self, parameters, result))
     }
 }
 

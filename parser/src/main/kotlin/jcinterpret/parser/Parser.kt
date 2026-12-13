@@ -38,6 +38,15 @@ object Parser {
         return requestor.compilationUnits
     }
 
+    /** Whether a problem is only that something the code uses is not there, as in a fragment of a larger program. */
+    fun isMissing(message: String): Boolean = MISSING.any { it.containsMatchIn(message) }
+
+    private val MISSING = listOf(
+        Regex("cannot be resolved"), Regex("is undefined for the type"), Regex("^The method .* is undefined"),
+        Regex("^The constructor .* is undefined"), Regex("is not applicable for the arguments"),
+        Regex("must override or implement a supertype method")
+    )
+
     private class AstRequestor : FileASTRequestor() {
         private val _compilationUnits = mutableListOf<CompilationUnit>()
         val compilationUnits get() = _compilationUnits

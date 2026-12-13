@@ -30,6 +30,7 @@ class LanguageTest {
         program("labelled block", "int n = 0; b: { n = 1; if (n == 1) break b; n = 2; } r = n;"),
         program("labelled switch", "o: switch (1) { case 1: for (;;) { break o; } } r = 1;"),
         program("nested switch", "switch (1) { case 1: switch (2) { case 2: r = 1; break; } r = r + 10; break; default: r = 0; }"),
+        program("local declared in an earlier case", "switch (2) { case 1: int x = 5; r = x; break; case 2: x = 7; r = x * 2; break; }"),
         program("return inside switch in loop", "r = f();", members = "static int f() { for (int i = 0; i < 3; i++) switch (i) { case 1: return i * 10; default: } return -1; }"),
         program("shadowing in sibling blocks", "{ int x = 1; r = x; } { int x = 2; r = r + x; }"),
         program("user exception with fields", "try { throw new E(5); } catch (E e) { r = e.c; }", types = "class E extends RuntimeException { int c; E(int c) { super(\"m\"); this.c = c; } }"),

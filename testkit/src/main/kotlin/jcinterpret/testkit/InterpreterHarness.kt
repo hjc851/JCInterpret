@@ -31,7 +31,9 @@ object InterpreterHarness {
         entryName: String = "main",
         config: ExecutionConfig = ExecutionConfig(),
         mode: ExecutionMode = ExecutionMode.SOURCECODE,
-        jdk: Jdk = Jdk.running
+        jdk: Jdk = Jdk.running,
+        /** Whether a program may use types, fields and methods that it does not have, as a fragment does. */
+        fragment: Boolean = false
     ): List<ExecutionTrace> {
         val directory = Files.createTempDirectory("jcinterpret-test")
         try {
@@ -39,14 +41,14 @@ object InterpreterHarness {
             Files.writeString(file, source)
 
             val units = Parser.parse(listOf(file), emptyList(), emptyList(), jdk)
-            val problems = units.flatMap { it.problems.toList() }.filter { it.isError }
+            val problems = units.flatMap { it.problems.toList() }.filter { it.isError && !(fragment && Parser.isMissing(it.message)) }
             if (problems.isNotEmpty())
                 throw InvalidTestProgram("Program does not parse: ${problems.map { it.message }}")
 
             return JavaConcolicInterpreterFactory.build(
                 mode,
                 findEntry(units, className, entryName).resolveBinding().qualifiedSignature(),
-                DescriptorLibraryFactory.build(units, emptyList(), jdk),
+                DescriptorLibraryFactory.build(units, emptyList(), jdk, fragments = fragment),
                 SourceLibraryFactory.build(units),
                 BytecodeLibrary(emptyMap(), emptyMap(), emptyMap()),
                 config

@@ -41,7 +41,13 @@ data class ConfigDocument (
     val endlessInput: Boolean = true,
 
     /** System properties that are set, as described in `ExecutionConfig`. By default those that judges set. */
-    val systemProperties: Map<String, String> = mapOf("ONLINE_JUDGE" to "true")
+    val systemProperties: Map<String, String> = mapOf("ONLINE_JUDGE" to "true"),
+
+    /**
+     * Whether projects may be fragments of larger programs, which use types, fields and methods that are not
+     * there. Those are taken to be of a library, and what is done with them recorded as calls to it.
+     */
+    val fragments: Boolean = false
 ) {
     init {
         require(maxRecursiveCalls >= 0) { "maxRecursiveCalls must not be negative" }

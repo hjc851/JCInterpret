@@ -11,12 +11,15 @@ object DescriptorLibraryFactory {
         libs: List<Path>,
         jdk: Jdk = Jdk.running,
         /** Classes to be executed as bytecode, for which that has to describe them. */
-        bytecode: BytecodeLibrary? = null
+        bytecode: BytecodeLibrary? = null,
+        /** Whether classes that are not there are taken to be of a library, as for fragments of larger programs. */
+        fragments: Boolean = false
     ): DescriptorLibrary = DescriptorLibrary (
         listOfNotNull(
             bytecode?.let { BytecodeLibraryDescriptorResolver(it) },
             BindingDescriptorResolver(compilationUnits),
-            ClassFileDescriptorResolver(libs, jdk)
+            ClassFileDescriptorResolver(libs, jdk),
+            MissingDescriptorResolver().takeIf { fragments }
         )
     )
 }

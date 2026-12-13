@@ -25,6 +25,9 @@ private fun ITypeBinding.makeSignature(): TypeSignature {
     when {
         this.isNullType -> return ClassTypeSignature.OBJECT
 
+        // A type that is not there, as for a fragment of a larger program, is known by its name
+        this.isRecovered && !this.isPrimitive -> return missingSignature()
+
         this.isPrimitive -> {
             return when (this.name) {
                 "byte" -> PrimitiveTypeSignature.BYTE
@@ -79,7 +82,7 @@ private fun ITypeBinding.makeSignature(): TypeSignature {
         }
 
         this.isClass || this.isInterface || this.isEnum || this.isRecord -> {
-
+            if (this.binaryName == null) return missingSignature()
             val sig = "L${this.binaryName.replace(".", "/")};"
             return SignatureParser(sig).parseClassTypeSignature()
         }
@@ -90,6 +93,13 @@ private fun ITypeBinding.makeSignature(): TypeSignature {
 
         else -> throw IllegalArgumentException("Unknown type binding classification")
     }
+}
+
+/** The name of a type that is not there, as it was written, without its type arguments. */
+private fun ITypeBinding.missingSignature(): TypeSignature {
+    if (isArray) return ArrayTypeSignature(componentType.signature())
+    val name = (erasure ?: this).qualifiedName.ifEmpty { this.name }.substringBefore('<').substringBefore('[')
+    return ClassTypeSignature(name.ifEmpty { "java.lang.Object" }.replace('.', '/'))
 }
 
 fun IMethodBinding.qualifiedSignature(): QualifiedMethodSignature {

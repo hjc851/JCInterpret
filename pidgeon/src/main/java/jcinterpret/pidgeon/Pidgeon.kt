@@ -175,7 +175,7 @@ private class Run(private val document: ConfigDocument, private val root: Path) 
 
         val units = Parser.parse(sources, libraries, FileUtils.listDirectories(path), jdk, level)
         val errors = units.flatMap { it.messages.toList() }
-            .filter { it.message.contains("Syntax error") || it.message.contains("cannot be resolved") }
+            .filter { it.message.contains("Syntax error") || (it.message.contains("cannot be resolved") && !document.fragments) }
 
         if (errors.isNotEmpty()) {
             failures.add(Failure(id, null, "does not compile: ${errors.first().message}" + if (errors.size > 1) " and ${errors.size - 1} more" else ""))
@@ -187,7 +187,7 @@ private class Run(private val document: ConfigDocument, private val root: Path) 
             id,
             path,
             units,
-            DescriptorLibraryFactory.build(units, libraries, jdk, bytecode.takeIf { isBytecode }),
+            DescriptorLibraryFactory.build(units, libraries, jdk, bytecode.takeIf { isBytecode }, document.fragments),
             SourceLibraryFactory.build(units),
             bytecode,
             EntryPointFinder.find(units, document.entryPoints?.get(id)?.toList() ?: emptyList(), level)

@@ -192,13 +192,14 @@ object Construction {
     }
 
     /** Constructs an anonymous class, the arguments to which are for the constructor of its superclass. */
-    fun anonymous(type: ITypeBinding, constructor: IMethodBinding, arguments: List<Expression>): List<InterpretedInstruction> {
+    fun anonymous(type: ITypeBinding, constructor: IMethodBinding?, arguments: List<Expression>): List<InterpretedInstruction> {
         val superclass = type.superclass
         val candidates = superclass.typeDeclaration.declaredMethods.filter { it.isConstructor }
-        val types = constructor.parameterTypes.map { it.erasure.key }
+        // Without one, as for a fragment of a larger program, it is chosen by the number of arguments
+        val types = constructor?.parameterTypes?.map { it.erasure.key }
 
         val target = candidates.firstOrNull { c -> c.parameterTypes.map { it.erasure.key } == types }
-            ?: candidates.firstOrNull { c -> c.isVarargs == constructor.isVarargs && c.parameterTypes.size == types.size }
+            ?: candidates.firstOrNull { c -> constructor != null && c.isVarargs == constructor.isVarargs && c.parameterTypes.size == types!!.size }
             ?: candidates.firstOrNull { it.parameterTypes.size == arguments.size }
 
         val call = if (target == null) listOf(pop)

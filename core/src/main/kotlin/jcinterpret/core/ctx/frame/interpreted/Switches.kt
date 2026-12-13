@@ -2,6 +2,7 @@ package jcinterpret.core.ctx.frame.interpreted
 
 import jcinterpret.core.control.HaltException
 import jcinterpret.core.control.JavaFault
+import jcinterpret.core.control.UnsupportedLanguageFeature
 import jcinterpret.core.ctx.ExecutionContext
 import jcinterpret.core.ctx.Operators
 import jcinterpret.core.ctx.frame.interpreted.Construction.signature
@@ -102,7 +103,7 @@ class match(val pattern: Pattern, val known: ITypeBinding?): InterpretedInstruct
 /** A switch, be it a statement or an expression, reduced to what there is to compare with and where that leads. */
 class Switch(val node: ASTNode, selector: Expression, statements: List<*>) {
     val statements = statements.map { it as Statement }
-    val type: ITypeBinding = selector.resolveTypeBinding()
+    val type: ITypeBinding = Fragments.bindingOf(selector)
 
     private val cases = this.statements.withIndex().filter { it.value is SwitchCase }.map { it.index to it.value as SwitchCase }
 
@@ -184,6 +185,7 @@ class switch_label(val switch: Switch, val remaining: List<Switch.Label>, val va
     private fun equals(ctx: ExecutionContext, label: Expression): StackValue {
         val constant = label.resolveConstantExpressionValue()
 
+        if (constant == null && (label as? Name)?.resolveBinding() == null) return missing(ctx, label)
         if (constant == null) {
             // The name of an enum constant
             val variable = (label as Name).resolveBinding() as IVariableBinding
@@ -208,6 +210,24 @@ class switch_label(val switch: Switch, val remaining: List<Switch.Label>, val va
         val number = if (constant is Char) constant.code else (constant as Number).toInt()
         val unboxed = Operators.unbox(ctx, value, PrimitiveTypeDescriptor.INT)
         return Operators.binary(ctx, BinaryOperator.EQUALS, StackType.INT, Operators.convert(ctx, unboxed, StackType.INT), StackInt(number))
+    }
+
+    /** A constant that is not there, as for a fragment of a larger program, is a value that is not known. */
+    private fun missing(ctx: ExecutionContext, label: Expression): StackValue {
+        val owner = when {
+            label is QualifiedName && Fragments.looksLikeType(label.qualifier) -> (label.qualifier.resolveBinding() as? ITypeBinding)?.let { signature(it) }
+                ?: ClassTypeSignature(label.qualifier.fullyQualifiedName.replace('.', '/'))
+            else -> signature(Construction.enclosingType(label))
+        }
+        val name = (label as? QualifiedName)?.name?.identifier ?: (label as? SimpleName)?.identifier ?: throw UnsupportedLanguageFeature("The case $label is not supported")
+        validateSignatures(ctx, owner)
+        ctx.classArea.requireInitialised(owner)
+        if (value is ReferenceValue) {
+            val other = ctx.classArea.getClass(owner).getStaticField(ctx, name, ClassTypeSignature.OBJECT).value
+            return equal(ctx, value as ReferenceValue, other as ReferenceValue, false)
+        }
+        val other = ctx.classArea.getClass(owner).getStaticField(ctx, name, PrimitiveTypeSignature.INT).value
+        return Operators.binary(ctx, BinaryOperator.EQUALS, StackType.INT, Operators.convert(ctx, value, StackType.INT), Operators.convert(ctx, other, StackType.INT))
     }
 
     private fun equal(ctx: ExecutionContext, lhs: ReferenceValue, rhs: ReferenceValue, isCertain: Boolean): StackValue {

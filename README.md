@@ -28,6 +28,11 @@ that is suspicious in itself. `standOut` is how far a pair is above what either 
 other submissions, by which it is `unusual` from 3.5. It takes at least 7 projects, most of them independent, and of
 fewer than about 15 a pair has to stand out further, as what the others have in common is less certain.
 
+With `"fragments": true`, projects may be fragments of larger programs, such as single methods, that use types,
+fields and methods that are not there. Those are taken to be of a library: what a method that is not there returns is
+not known, other than by the type that where it is used asks for, and fields that are not there have values that are
+not known until they are set.
+
 Paths are relative to the configuration. Only `projectsRoot` and `output` are required. The others are
 described in `ConfigDocument`. Graphs are written to `graphs`, next to the output. Projects that already
 have output are skipped. The exit code is 0 if all succeeded, 1 if some failed (the rest are still
@@ -94,6 +99,8 @@ decoded once for all paths. As values are told apart by identity, decoded instru
   unless `languageLevel` says otherwise. From Java 25, instance `main` methods are entry points.
 - `module-info.java` is parsed, but modules do not restrict what can be accessed.
 - A dynamic constant of a class file that code of the program computes is not supported.
+- In fragments, what is not there is opaque: its methods do not throw, so code that catches what they throw is not
+  reached, and a collection that is not known is gone through by an iterator of what is not known.
 
 ## Evaluation
 
@@ -162,6 +169,23 @@ These are AUCs. Every copy scores at least 0.84, and the median is 1.0 but for C
 (0.92). On IR-Plag it is not 1, as 141 of 840 pairs of independent solutions score 1 as well: the exercises are small,
 and since `InputOutput` those that only differ in how they read are the same (102 before). Tokens find renamed copies
 as well, but by everything changed are worse than guessing.
+
+### BigCloneBench
+
+BigCloneBench, as [CodeXGLUE](https://github.com/microsoft/CodeXGLUE) gives it: 9,126 methods without their classes
+or imports, and 415,416 pairs to test with, of which 56,820 are clones. Each method was put in a class of its own, with
+the packages of the JDK it most often uses imported, and traced from that method. It had not been looked at before it
+was scored, other than to find what could not be traced.
+
+| Methods | Traced | Pairs | AUC | Tokens |
+|---|---|---|---|---|
+| Those that resolve on their own | 1,511 | 11,935 | 0.830 | 0.804 |
+| All, as `fragments` | 8,855 | 392,055 | 0.635 | 0.610 |
+
+Most clones are methods that only do the same thing: 62% have less than 30% of their tokens in common, so neither does
+well. Of clones with between 10% and 30% in common, the most numerous, JCInterpret ranks 0.554 above others and tokens
+0.446; from 30% tokens do better. The difference to tokens is 0.010 to 0.042, by resampling methods.
+The labels of BigCloneBench are known to be noisy for clones that only do the same thing.
 
 ## Tests
 

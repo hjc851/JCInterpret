@@ -7,6 +7,7 @@ import jcinterpret.core.ctx.Operators
 import jcinterpret.core.ctx.frame.interpreted.Construction.enclosingType
 import jcinterpret.core.ctx.frame.interpreted.Construction.signature
 import jcinterpret.core.ctx.frame.interpreted.Construction.typeOf
+import jcinterpret.core.ctx.frame.interpreted.Fragments.bindingOf
 import jcinterpret.core.descriptors.PrimitiveTypeDescriptor
 import jcinterpret.core.descriptors.qualifiedSignature
 import jcinterpret.core.memory.heap.ObjectType
@@ -76,7 +77,7 @@ object ASTDecoder {
             // JDT writes the expression after an arrow as yielding it, even where that has no use
             is YieldStatement -> if (node.isImplicit && node.parent is SwitchStatement) frame.run(effect(node.expression)) else {
                 val switch = generateSequence(node.parent) { it.parent }.first { it is SwitchExpression } as SwitchExpression
-                val type = switch.resolveTypeBinding()?.takeIf { !it.isNullType }
+                val type = bindingOf(switch)?.takeIf { !it.isNullType }
                 frame.run(listOf(decode_expr(node.expression)) + listOfNotNull(type?.let { convert(typeOf(it)) }) +
                     perform("yield") { c, f -> f.complete(c, Yield(f.pop())) })
             }
@@ -147,16 +148,22 @@ object ASTDecoder {
     private fun declarations(fragments: List<*>): List<InterpretedInstruction> = fragments.flatMap {
         val fragment = it as VariableDeclarationFragment
         val name = fragment.name.identifier
-        // Unnamed variables need not have a binding, unlike those named _ before that had a meaning
-        val variable = fragment.resolveBinding() ?: return@flatMap effect(fragment.initializer)
-        val type = typeOf(variable.type)
+        // Unnamed variables need not have a binding, unlike those named _ before that had a meaning, nor need those of types that are not there
+        val variable = fragment.resolveBinding()
+        val declared = when (val parent = fragment.parent) {
+            is VariableDeclarationStatement -> parent.type.resolveBinding()
+            is VariableDeclarationExpression -> parent.type.resolveBinding()
+            else -> null
+        }
+        if (variable == null && name == "_") return@flatMap effect(fragment.initializer)
+        val type = typeOf(variable?.type ?: declared ?: fragment.ast.resolveWellKnownType("java.lang.Object"))
 
         val allocate = allocate(name, type)
         if (fragment.initializer == null) listOf(allocate)
         else listOf(allocate, decode_expr(fragment.initializer), store(name, type))
     }
 
-    fun hasValue(node: Expression): Boolean = node.resolveTypeBinding()?.name != "void"
+    fun hasValue(node: Expression): Boolean = bindingOf(node)?.name != "void"
 
     /** Evaluates an expression without keeping its value. */
     private fun effect(node: Expression): List<InterpretedInstruction> =
@@ -291,7 +298,7 @@ object ASTDecoder {
             is InfixExpression -> infix(frame, node)
 
             is ConditionalExpression -> {
-                val type = convert(typeOf(node.resolveTypeBinding()))
+                val type = convert(typeOf(bindingOf(node)))
                 frame.run(condition(node.expression) + conditional(
                     listOf(decode_expr(node.thenExpression), type), listOf(decode_expr(node.elseExpression), type)
                 ))
@@ -346,8 +353,8 @@ object ASTDecoder {
         else -> Operators.primitiveOf(sig)?.stackType
     }
 
-    private fun primitive(node: Expression): StackType = primitiveOrNull(node.resolveTypeBinding())
-        ?: unsupported(node, "An operator on ${node.resolveTypeBinding()?.qualifiedName}")
+    private fun primitive(node: Expression): StackType = primitiveOrNull(bindingOf(node))
+        ?: unsupported(node, "An operator on ${bindingOf(node)?.qualifiedName}")
 
     private fun isString(type: ITypeBinding?) = type?.qualifiedName == "java.lang.String"
 
@@ -355,13 +362,13 @@ object ASTDecoder {
 
     private fun read(frame: InterpretedExecutionFrame, node: Expression): List<InterpretedInstruction> {
         val length = when {
-            node is QualifiedName && node.name.identifier == "length" && node.qualifier.resolveTypeBinding()?.isArray == true -> node.qualifier
-            node is FieldAccess && node.name.identifier == "length" && node.expression.resolveTypeBinding()?.isArray == true -> node.expression
+            node is QualifiedName && node.name.identifier == "length" && bindingOf(node.qualifier)?.isArray == true -> node.qualifier
+            node is FieldAccess && node.name.identifier == "length" && bindingOf(node.expression)?.isArray == true -> node.expression
             else -> null
         }
         if (length != null) return listOf(decode_expr(length), arr_length)
 
-        if (node is SimpleName) {
+        if (node is SimpleName && !Fragments.isMissingVariable(node)) {
             val variable = node.resolveBinding() as? IVariableBinding ?: unsupported(node, "The name $node")
             if (!variable.isField && frame.locals.find(node.identifier) == null)
                 return listOf(get_captured(variable.variableDeclaration, enclosingType(node)))
@@ -387,12 +394,40 @@ object ASTDecoder {
         else -> null
     }
 
+    /**
+     * A field that is not there, as for a fragment of a larger program, of the class it is used in, of a type
+     * named by a qualifier, or of an object. Its value is not known until it is set.
+     */
+    private fun missingPlace(frame: InterpretedExecutionFrame, node: Expression): Pair<List<InterpretedInstruction>, Place>? {
+        val type = typeOf(bindingOf(node))
+        return when {
+            // A local of a type that is not there
+            node is SimpleName && frame.locals.find(node.identifier) != null -> emptyList<InterpretedInstruction>() to Place.Local(node.identifier, type)
+            node is SimpleName && Fragments.isMissingVariable(node) ->
+                emptyList<InterpretedInstruction>() to Place.Static(signature(enclosingType(node)), node.identifier, type)
+            node is QualifiedName && node.resolveBinding() == null && Fragments.looksLikeType(node.qualifier) -> {
+                val owner = (node.qualifier.resolveBinding() as? ITypeBinding)?.let { signature(it) }
+                    ?: ClassTypeSignature(node.qualifier.fullyQualifiedName.replace('.', '/'))
+                emptyList<InterpretedInstruction>() to Place.Static(owner, node.name.identifier, type)
+            }
+            node is QualifiedName && node.resolveBinding() == null -> member(node.qualifier, node.name.identifier, type)
+            node is FieldAccess && node.resolveFieldBinding() == null -> member(node.expression, node.name.identifier, type)
+            else -> null
+        }
+    }
+
+    private fun member(scope: Expression, name: String, type: TypeSignature): Pair<List<InterpretedInstruction>, Place>? {
+        val owner = typeOf(bindingOf(scope)) as? ClassTypeSignature ?: return null
+        return listOf(decode_expr(scope)) to Place.Member(owner, name, type)
+    }
+
     /** Instructions that push what locates an assignable expression, and how to use that. */
     private fun place(frame: InterpretedExecutionFrame, node: Expression): Pair<List<InterpretedInstruction>, Place> {
         if (node is ParenthesizedExpression) return place(frame, node.expression)
         if (node is ArrayAccess)
-            return listOf(decode_expr(node.array), decode_expr(node.index)) to Place.Element(typeOf(node.resolveTypeBinding()))
+            return listOf(decode_expr(node.array), decode_expr(node.index)) to Place.Element(typeOf(bindingOf(node)))
 
+        if (variable(node) == null) missingPlace(frame, node)?.let { return it }
         val variable = variable(node)?.variableDeclaration ?: unsupported(node, "The expression $node")
         val type = typeOf(variable.type)
         if (!variable.isField) return emptyList<InterpretedInstruction>() to Place.Local(variable.name, type)
@@ -444,7 +479,7 @@ object ASTDecoder {
         val old = locate + get_keep(place)
         val op = ASSIGNMENTS.getValue(node.operator)
         // A string may also be added to something declared as an Object or CharSequence
-        val isText = op == BinaryOperator.ADD && primitiveOrNull(node.leftHandSide.resolveTypeBinding()) == null
+        val isText = op == BinaryOperator.ADD && primitiveOrNull(bindingOf(node.leftHandSide)) == null
 
         frame.run(
             if (isText) old + listOf(stringify, value, stringify, put_concat(place))
@@ -515,13 +550,13 @@ object ASTDecoder {
         }
 
         val sequence = mutableListOf<InterpretedInstruction>(decode_expr(operands.first()))
-        var type: ITypeBinding? = operands.first().resolveTypeBinding()
+        var type: ITypeBinding? = bindingOf(operands.first())
         var primitive = primitiveOrNull(type)
         var text = isString(type)
         if (op == BinaryOperator.ADD && text) sequence.add(stringify)
 
         for (operand in operands.drop(1)) {
-            val other = operand.resolveTypeBinding()
+            val other = bindingOf(operand)
 
             if (op == BinaryOperator.ADD && (text || isString(other))) {
                 if (!text) sequence.add(stringify)
@@ -550,7 +585,7 @@ object ASTDecoder {
                     else -> Operators.promote(l, r)
                 }
             }
-            if (isEquality) type = node.resolveTypeBinding()
+            if (isEquality) type = bindingOf(node)
         }
 
         frame.run(sequence)
@@ -578,7 +613,7 @@ object ASTDecoder {
 
         if (!method.isVarargs) return expressions.indices.flatMap { argument(it) }
 
-        val last = expressions.lastOrNull()?.resolveTypeBinding()
+        val last = expressions.lastOrNull()?.let { bindingOf(it) }
         val passesArray = expressions.size == types.size && last != null &&
             (last.isNullType || (last.isArray && last.isAssignmentCompatible(types.last().erasure)))
         if (passesArray) return expressions.indices.flatMap { argument(it) }
@@ -601,9 +636,17 @@ object ASTDecoder {
             return
         }
 
-        val type = node.resolveTypeBinding()
+        val type = node.resolveTypeBinding() ?: node.type.resolveBinding() ?: unsupported(node, "The type of $node")
+        if (Fragments.isMissing(constructor, node.arguments())) {
+            // Of a class that is not there: what it is made of is passed to a library
+            val arguments = node.arguments().map { it as Expression }
+            val parameters = arguments.map { typeOf(bindingOf(it)) }.toTypedArray()
+            val sig = QualifiedMethodSignature(signature(type), MethodSignature("<init>", MethodTypeSignature(parameters, PrimitiveTypeSignature.VOID)))
+            frame.run(scope + obj_allocate(type, node, node.expression != null) + dup + arguments.map { decode_expr(it) } + invoke_missing(sig, true))
+            return
+        }
         frame.run(scope + obj_allocate(type, node, node.expression != null) + dup +
-            arguments(constructor, node.arguments()) + invoke_special(constructor.qualifiedSignature()))
+            arguments(constructor, node.arguments()) + invoke_special(constructor!!.qualifiedSignature()))
     }
 
     /** What a generic method returns is, for its caller, of a more specific type. */
@@ -614,10 +657,15 @@ object ASTDecoder {
     }
 
     private fun call(frame: InterpretedExecutionFrame, node: MethodInvocation) {
-        val method = node.resolveMethodBinding() ?: unsupported(node, "The call $node")
+        val method = node.resolveMethodBinding()
+        if (Fragments.isMissing(method, node.arguments())) {
+            missingCall(frame, node)
+            return
+        }
+        method!!
         val scope = node.expression
 
-        if (scope?.resolveTypeBinding()?.isArray == true && method.name == "clone") {
+        if (scope?.let { bindingOf(it) }?.isArray == true && method.name == "clone") {
             frame.run(decode_expr(scope), arr_clone)
             return
         }
@@ -636,9 +684,58 @@ object ASTDecoder {
         frame.run(listOf(receiver) + arguments + invoke + result(method))
     }
 
-    private fun superCall(frame: InterpretedExecutionFrame, node: SuperMethodInvocation) {
-        val method = node.resolveMethodBinding() ?: unsupported(node, "The call $node")
+    /**
+     * A call of a method that is not there, as for a fragment of a larger program. It is made to a library: to
+     * the type that qualifies it, to the object it is made on, or to the class it is made in.
+     */
+    private fun missingCall(frame: InterpretedExecutionFrame, node: MethodInvocation) {
+        val scope = node.expression
+        val arguments = node.arguments().map { it as Expression }
+        val returned = typeOf(bindingOf(node))
+        val parameters = arguments.map { typeOf(bindingOf(it)) }.toTypedArray()
+
         val context = enclosingType(node)
+        val isStatic = when {
+            scope is Name && Fragments.looksLikeType(scope) -> true
+            scope != null -> false
+            else -> isStaticContext(node)
+        }
+        val owner = when {
+            scope is Name && isStatic -> (scope.resolveBinding() as? ITypeBinding)?.let { signature(it) }
+                ?: ClassTypeSignature(scope.fullyQualifiedName.replace('.', '/'))
+            scope != null -> typeOf(bindingOf(scope)) as? ClassTypeSignature ?: ClassTypeSignature.OBJECT
+            else -> signature(context)
+        }
+        val sig = QualifiedMethodSignature(owner, MethodSignature(node.name.identifier, MethodTypeSignature(parameters, returned)))
+
+        val receiver = when {
+            isStatic -> emptyList()
+            scope != null -> listOf(decode_expr(scope))
+            else -> listOf(load_enclosing(context, context))
+        }
+        frame.run(receiver + arguments.map { decode_expr(it) } + invoke_missing(sig, !isStatic))
+    }
+
+    /** Whether code is in a static method or initialiser, so has no object of its own. */
+    private fun isStaticContext(node: ASTNode): Boolean {
+        var scope: ASTNode? = node.parent
+        while (scope != null && scope !is BodyDeclaration) scope = scope.parent
+        return scope is BodyDeclaration && Modifier.isStatic(scope.modifiers)
+    }
+
+    private fun superCall(frame: InterpretedExecutionFrame, node: SuperMethodInvocation) {
+        val method = node.resolveMethodBinding()
+        val context = enclosingType(node)
+        if (Fragments.isMissing(method, node.arguments()) && node.qualifier == null) {
+            // Of a superclass that is not there
+            val arguments = node.arguments().map { it as Expression }
+            val owner = context.superclass?.let { signature(it) } ?: ClassTypeSignature.OBJECT
+            val parameters = arguments.map { typeOf(bindingOf(it)) }.toTypedArray()
+            val sig = QualifiedMethodSignature(owner, MethodSignature(node.name.identifier, MethodTypeSignature(parameters, typeOf(bindingOf(node)))))
+            frame.run(listOf(self(node)) + arguments.map { decode_expr(it) } + invoke_missing(sig, true))
+            return
+        }
+        method ?: unsupported(node, "The call $node")
 
         // Either Interface.super.method() or Outer.super.method()
         val qualifier = node.qualifier?.resolveTypeBinding()
