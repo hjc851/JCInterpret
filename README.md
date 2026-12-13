@@ -92,6 +92,10 @@ decoded once for all paths. As values are told apart by identity, decoded instru
 - Threads, `monitorenter` and assertions have no effect.
 - Pidgeon takes input to never run out (`endlessInput`): there is always more to read, and a buffer read into is
   filled. Paths in which input ends are not explored, as they would otherwise be at each read.
+- Pidgeon also takes input to be as it usually is (`typicalInput`): numbers of two digits, one to a line. A program
+  that reads bytes from a buffer itself so takes one path for each number it reads, rather than forking at each
+  byte. Only how a single byte is classified, as white space, a sign, a digit or the end, is decided so. What it
+  reads remains symbolic, and what the program does with it forks as usual.
 - Loops, recursion, instructions and paths are limited. Paths cut short contain a `Truncated` record.
 - What is not supported, or cannot be resolved, ends the path that gets to it with a `Truncated` record. An entry
   point only fails if that is so of all of its paths.
@@ -124,6 +128,9 @@ by replacing `edu.kit.kastel` with `edu.uni1.group` throughout.
   Criminal Minds (0.000 to 0.023). JPlag has an AUC of 0.966 on the latter, by the scores that are published with it.
 - Better than before on ConPlag (0.058 to 0.126), where copies that read input in another way than the original were
   scored as if they were not copies. The others do not change (IR-Plag -0.029 to 0.037, Criminal Minds -0.004 to 0.001).
+- Since then, on ConPlag, following more ways of reading bytes and taking input as it usually is (`typicalInput`) raised
+  the AUC from 0.855 to 0.873. Copies of which one reads bytes itself and the other uses a `Scanner` went from a median
+  of 0.52 to 0.76. Both changes were made looking at ConPlag, so this is not a result on unseen data.
 
 By a fixed similarity of 0.55, and by `standOut` from 3.5. There is one copy at a time among the independent
 solutions, other than for ConPlag, where all there are for a problem are compared. Before `InputOutput` in brackets.

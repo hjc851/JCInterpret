@@ -25,5 +25,12 @@ data class ExecutionConfig (
      * System properties that are set, which `System.getProperty` gives. Any other is not known, so can be
      * set or not. Judges of programming contests set `ONLINE_JUDGE`, which programs check to read from files when not.
      */
-    val systemProperties: Map<String, String> = emptyMap()
+    val systemProperties: Map<String, String> = emptyMap(),
+
+    /**
+     * With [endlessInput], take input to be as it usually is, as `InputShape` describes: what bytes or characters
+     * are read from a buffer that input was read into decide how reading goes, rather than every possibility being
+     * explored, a byte at a time. What is read remains symbolic.
+     */
+    val typicalInput: Boolean = false
 )

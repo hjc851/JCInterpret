@@ -47,7 +47,10 @@ data class ConfigDocument (
      * Whether projects may be fragments of larger programs, which use types, fields and methods that are not
      * there. Those are taken to be of a library, and what is done with them recorded as calls to it.
      */
-    val fragments: Boolean = false
+    val fragments: Boolean = false,
+
+    /** Whether input is taken to be as it usually is, as described in `ExecutionConfig`. */
+    val typicalInput: Boolean = true
 ) {
     init {
         require(maxRecursiveCalls >= 0) { "maxRecursiveCalls must not be negative" }

@@ -142,7 +142,11 @@ class SymbolicArray (
         when {
             sizes != null -> Operators.newArray(ctx, componentType as ArrayTypeSignature, sizes)
             zeroed && index is ConcreteValue<*> -> ctx.descriptorLibrary.getDescriptor(componentType).defaultValue
-            else -> ctx.heapArea.allocateSymbolic(ctx, componentType)
+            else -> ctx.heapArea.allocateSymbolic(ctx, componentType).also { value ->
+                // A byte or character of input stands for what it would usually be there
+                if (value is SymbolicValue && index is ConcreteValue<*> && ctx.heapArea.isInput(id))
+                    ctx.heapArea.setShadow(value, InputShape.at(index.number().toLong()))
+            }
         }
     }
 

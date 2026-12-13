@@ -10,6 +10,7 @@ import jcinterpret.core.ctx.frame.MethodBoundExecutionFrame
 import jcinterpret.core.ctx.frame.interpreted.Construction
 import jcinterpret.core.ctx.meta.ClassArea
 import jcinterpret.core.ctx.meta.HeapArea
+import jcinterpret.core.memory.heap.InputShape
 import jcinterpret.core.ctx.meta.NativeArea
 import jcinterpret.core.descriptors.DescriptorLibrary
 import jcinterpret.core.memory.stack.ReferenceValue
@@ -128,6 +129,14 @@ class ExecutionContext (
             true -> then(this)
             false -> otherwise(this)
             null -> {
+                // Of input, as it usually is
+                val typical = if (config.typicalInput) InputShape.decide(condition, heapArea) else null
+                if (typical != null) {
+                    assume(condition, typical)
+                    if (typical) then(this) else otherwise(this)
+                    return
+                }
+
                 val site = JavaConcolicInterpreter.Site(frames)
                 val truth = interpreter.choose(site)
                 val other = interpreter.fork(this, site, !truth)

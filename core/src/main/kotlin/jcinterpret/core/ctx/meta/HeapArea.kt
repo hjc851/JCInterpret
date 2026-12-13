@@ -16,7 +16,10 @@ class HeapArea (
     val literalRefs: MutableMap<Any, Int>,
     // Objects that may turn out to be null, and those that have
     private val nullable: MutableSet<Int> = mutableSetOf(),
-    private val nulls: MutableSet<Int> = mutableSetOf()
+    private val nulls: MutableSet<Int> = mutableSetOf(),
+    // Buffers that input was read into, and what the bytes read from them would be, were input as usual
+    private val inputs: MutableSet<Int> = mutableSetOf(),
+    private val shadows: MutableMap<Int, Long> = mutableMapOf()
 ): Serializable {
     
     //
@@ -59,6 +62,20 @@ class HeapArea (
     /** Whether nothing yet says if a reference is null. */
     fun mayBeNull(ref: ReferenceValue) = ref.id in nullable
 
+    //
+    //  Input
+    //
+
+    /** That input was read into an array, so that what is read from it is input. */
+    fun markInput(array: ReferenceValue) { inputs.add(array.id) }
+
+    fun isInput(array: Int) = array in inputs
+
+    /** What a symbol of input would be, were input as usual, if it is one. */
+    fun shadow(symbol: SymbolicValue): Long? = shadows[symbol.symbol]
+
+    fun setShadow(symbol: SymbolicValue, value: Long) { shadows[symbol.symbol] = value }
+
     fun decideNull(ref: ReferenceValue, isNull: Boolean) {
         nullable.remove(ref.id)
         if (isNull) nulls.add(ref.id)
@@ -73,7 +90,7 @@ class HeapArea (
 
     /** A copy that shares the objects there are, until either path uses them. So nothing may hold on to one across a fork. */
     fun fork(): HeapArea {
-        val copy = HeapArea(currentId(), LinkedHashMap(storage), HashMap(literalRefs), HashSet(nullable), HashSet(nulls))
+        val copy = HeapArea(currentId(), LinkedHashMap(storage), HashMap(literalRefs), HashSet(nullable), HashSet(nulls), HashSet(inputs), HashMap(shadows))
         shared = BitSet(counter).apply { set(0, counter) }
         copy.shared = BitSet(counter).apply { set(0, counter) }
         return copy

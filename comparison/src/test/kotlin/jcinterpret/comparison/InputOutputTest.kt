@@ -15,7 +15,7 @@ import org.junit.jupiter.api.TestFactory
 
 /** How a program reads and writes makes little difference to how similar it is, and what it computes does. */
 class InputOutputTest {
-    private val config = ExecutionConfig(maxLoopExecutions = 3, maxRecursiveCalls = 2, maxPaths = 50, endlessInput = true, systemProperties = mapOf("ONLINE_JUDGE" to "true"))
+    private val config = ExecutionConfig(maxLoopExecutions = 3, maxRecursiveCalls = 2, maxPaths = 50, endlessInput = true, systemProperties = mapOf("ONLINE_JUDGE" to "true"), typicalInput = true)
 
     private val readers = mapOf(
         "Scanner" to Pair(

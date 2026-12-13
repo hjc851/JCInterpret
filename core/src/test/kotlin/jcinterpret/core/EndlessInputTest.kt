@@ -51,4 +51,38 @@ class EndlessInputTest {
         val traces = run("byte[] buf = new byte[16]; r = System.in.read(buf, 2, 5);", endless)
         assertEquals(listOf(5), traces.flatMap { reached(it) })
     }
+
+    private val reader = "static byte[] buf = new byte[64]; static int at, count; " +
+        "static int read() throws IOException { if (at == count) { at = 0; count = System.in.read(buf); if (count <= 0) return -1; } return buf[at++]; } " +
+        "static int readInt() throws IOException { int c = read(); while (c == ' ' || c == '\\n') c = read(); boolean neg = c == '-'; if (neg) c = read(); " +
+        "int n = 0; while (c >= '0' && c <= '9') { n = n * 10 + (c - '0'); c = read(); } return neg ? -n : n; }"
+
+    private fun reading(config: ExecutionConfig) = InterpreterHarness.run("T",
+        "import java.io.*; public class T { static int r; $reader public static void main(String[] a) throws Exception { int x = readInt(), y = readInt(); r = x * y + 1; } }", config = config)
+
+    @Test
+    fun `input as it usually is is read a number at a time`() {
+        val typical = reading(endless.copy(typicalInput = true))
+        assertEquals(1, typical.size)
+        // What is read is not known, so neither is what is worked out from it
+        assertTrue(reached(typical.single()).single() == null)
+        assertTrue(reading(endless).size > 20)
+    }
+
+    @Test
+    fun `what a program does with what it read is not decided`() {
+        val typical = endless.copy(typicalInput = true)
+        // A number of several digits, and a letter, rather than how a byte is classified
+        val number = InterpreterHarness.run("T", "import java.io.*; public class T { static int r; $reader public static void main(String[] a) throws Exception { int x = readInt(); if (x > 5) r = 1; else r = 2; } }", config = typical)
+        assertEquals(setOf(1, 2), number.flatMap { reached(it) }.toSet())
+        val letter = InterpreterHarness.run("T", "public class T { static int r; public static void main(String[] a) throws Exception { byte[] b = new byte[8]; System.in.read(b); if (b[0] == 'a') r = 1; else r = 2; } }", config = typical)
+        assertEquals(setOf(1, 2), letter.flatMap { reached(it) }.toSet())
+    }
+
+    @Test
+    fun `what else is not known still forks`() {
+        val traces = InterpreterHarness.run("T", "import java.io.*; public class T { static int r; $reader public static void main(String[] a) throws Exception { int x = readInt(); if (x > a.length) r = 1; else r = 2; } }",
+            config = endless.copy(typicalInput = true))
+        assertEquals(setOf(1, 2), traces.flatMap { reached(it) }.toSet())
+    }
 }

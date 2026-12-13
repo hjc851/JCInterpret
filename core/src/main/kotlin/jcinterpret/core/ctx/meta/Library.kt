@@ -195,6 +195,7 @@ object Library {
                 val buffer = array(ctx, params[0]) ?: return@read null
                 val count = (if (params.size == 3) int(params[2]) else int(buffer.size))?.takeIf { it > 0 } ?: return@read null
                 forgetArrays(ctx, sig, params)
+                if (ctx.config.typicalInput) ctx.heapArea.markInput(params[0] as ReferenceValue)
                 Result(StackInt(count))
             }
             else -> null
