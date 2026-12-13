@@ -85,4 +85,21 @@ class EndlessInputTest {
             config = endless.copy(typicalInput = true))
         assertEquals(setOf(1, 2), traces.flatMap { reached(it) }.toSet())
     }
+
+    @Test
+    fun `input read a byte at a time is as usual too`() {
+        val single = "static int readInt() throws IOException { int c = System.in.read(); while (c == ' ' || c == '\\n') c = System.in.read(); " +
+            "int n = 0; while (c >= '0' && c <= '9') { n = n * 10 + (c - '0'); c = System.in.read(); } return n; }"
+        val traces = InterpreterHarness.run("T", "import java.io.*; public class T { static int r; $single public static void main(String[] a) throws Exception { r = readInt() * readInt(); } }",
+            config = endless.copy(typicalInput = true))
+        assertEquals(1, traces.size)
+        assertTrue(reached(traces.single()).single() == null)
+    }
+
+    @Test
+    fun `a line of input is never null`() {
+        val body = "BufferedReader b = new BufferedReader(new InputStreamReader(System.in)); String s; int n = 0; while ((s = b.readLine()) != null && n < 2) n++; r = n;"
+        assertEquals(setOf(2), run(body, endless).flatMap { reached(it) }.toSet())
+        assertEquals(setOf(0, 1, 2), run(body, usual).flatMap { reached(it) }.toSet())
+    }
 }

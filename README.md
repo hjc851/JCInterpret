@@ -91,11 +91,13 @@ decoded once for all paths. As values are told apart by identity, decoded instru
 - Iterating does not notice that a collection was changed meanwhile.
 - Threads, `monitorenter` and assertions have no effect.
 - Pidgeon takes input to never run out (`endlessInput`): there is always more to read, and a buffer read into is
-  filled. Paths in which input ends are not explored, as they would otherwise be at each read.
+  filled. A line or token read is never null. Paths in which input ends are not explored, as they would otherwise be
+  at each read.
 - Pidgeon also takes input to be as it usually is (`typicalInput`): numbers of two digits, one to a line. A program
-  that reads bytes from a buffer itself so takes one path for each number it reads, rather than forking at each
-  byte. Only how a single byte is classified, as white space, a sign, a digit or the end, is decided so. What it
-  reads remains symbolic, and what the program does with it forks as usual.
+  that reads bytes itself, from a buffer or one at a time, so takes one path for each number it reads, rather than
+  forking at each byte. Only how a single byte is classified, as white space, a sign, a digit or the end, is decided so. What it
+  reads remains symbolic, and what the program does with it forks as usual. A program that expects other input, such
+  as a line of fields split by a character, is so explored less.
 - Loops, recursion, instructions and paths are limited. Paths cut short contain a `Truncated` record.
 - What is not supported, or cannot be resolved, ends the path that gets to it with a `Truncated` record. An entry
   point only fails if that is so of all of its paths.

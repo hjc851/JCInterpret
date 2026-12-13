@@ -46,7 +46,7 @@ abstract class Method(val desc: MethodDescriptor) {
             returnType == PrimitiveTypeSignature.VOID -> null
             // Assume a fluent interface
             selfRef != null && sig.declaringClassSignature == returnType -> selfRef
-            else -> ctx.heapArea.allocateSymbolic(ctx, returnType)
+            else -> ctx.heapArea.allocateSymbolic(ctx, returnType, mayBeNull = !Library.neverNull(ctx, sig))
         }
 
         if (result != null) {

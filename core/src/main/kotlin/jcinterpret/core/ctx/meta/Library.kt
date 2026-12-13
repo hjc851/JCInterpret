@@ -189,6 +189,13 @@ object Library {
         val arguments = sig.methodSignature.typeSignature.argumentTypes
         return when {
             name in MORE && arguments.isEmpty() -> { ctx, _, _ -> if (ctx.config.endlessInput) result(true) else null }
+            // A byte or character at a time, which is what input as usual has next
+            (name == "read" || name == "readByte" || name == "readUnsignedByte") && arguments.isEmpty() -> next@{ ctx, _, _ ->
+                if (!ctx.config.endlessInput || !ctx.config.typicalInput) return@next null
+                val byte = ctx.heapArea.allocateSymbol(ctx, PrimitiveTypeSignature.BYTE)
+                ctx.heapArea.setShadow(byte, InputShape.at(ctx.heapArea.nextInputPosition().toLong()))
+                Result(byte)
+            }
             // What is read into the buffer is not known, but there is as much as it asked for
             name == "read" && arguments.isNotEmpty() && arguments[0] is ArrayTypeSignature -> read@{ ctx, _, params ->
                 if (!ctx.config.endlessInput) return@read null
@@ -201,6 +208,12 @@ object Library {
             else -> null
         }
     }
+
+    private val LINES = setOf("readLine", "nextLine", "next", "nextToken")
+
+    /** Whether what a call returns is never null: a line or token of input, which never runs out. */
+    fun neverNull(ctx: ExecutionContext, sig: QualifiedMethodSignature): Boolean =
+        ctx.config.endlessInput && sig.declaringClassSignature.className in INPUT && sig.methodSignature.name in LINES
 
     //
     //  Calls that are not followed

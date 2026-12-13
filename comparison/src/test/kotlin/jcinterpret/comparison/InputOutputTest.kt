@@ -48,6 +48,12 @@ class InputOutputTest {
                 "int n = 0; while (true) { while (at < count) { if (buf[at] > ' ') { n = (n << 3) + (n << 1); n += buf[at++] - '0'; } else { at++; return n; } } " +
                 "count = in.read(buf); if (count == -1) return n; at = 0; } }"
         ),
+        // Reads a byte at a time from the stream
+        "a reader of single bytes" to Pair(
+            "int a = readInt(), b = readInt();",
+            "static int readInt() throws IOException { int c = System.in.read(); while (c <= ' ') c = System.in.read(); boolean neg = c == '-'; if (neg) c = System.in.read(); " +
+                "int n = 0; while (c >= '0' && c <= '9') { n = n * 10 + c - '0'; c = System.in.read(); } return neg ? -n : n; }"
+        ),
         // Looks up the digits in a table
         "a reader of bytes, by a table" to Pair(
             "int a = readInt(), b = readInt();",

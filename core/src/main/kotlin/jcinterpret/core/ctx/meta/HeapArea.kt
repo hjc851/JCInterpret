@@ -19,7 +19,9 @@ class HeapArea (
     private val nulls: MutableSet<Int> = mutableSetOf(),
     // Buffers that input was read into, and what the bytes read from them would be, were input as usual
     private val inputs: MutableSet<Int> = mutableSetOf(),
-    private val shadows: MutableMap<Int, Long> = mutableMapOf()
+    private val shadows: MutableMap<Int, Long> = mutableMapOf(),
+    // How much of input has been read a byte at a time
+    private var position: Int = 0
 ): Serializable {
     
     //
@@ -71,6 +73,9 @@ class HeapArea (
 
     fun isInput(array: Int) = array in inputs
 
+    /** Where the next byte of input read a byte at a time is. */
+    fun nextInputPosition(): Int = position++
+
     /** What a symbol of input would be, were input as usual, if it is one. */
     fun shadow(symbol: SymbolicValue): Long? = shadows[symbol.symbol]
 
@@ -90,7 +95,7 @@ class HeapArea (
 
     /** A copy that shares the objects there are, until either path uses them. So nothing may hold on to one across a fork. */
     fun fork(): HeapArea {
-        val copy = HeapArea(currentId(), LinkedHashMap(storage), HashMap(literalRefs), HashSet(nullable), HashSet(nulls), HashSet(inputs), HashMap(shadows))
+        val copy = HeapArea(currentId(), LinkedHashMap(storage), HashMap(literalRefs), HashSet(nullable), HashSet(nulls), HashSet(inputs), HashMap(shadows), position)
         shared = BitSet(counter).apply { set(0, counter) }
         copy.shared = BitSet(counter).apply { set(0, counter) }
         return copy
