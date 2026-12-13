@@ -112,6 +112,22 @@ class LibraryEffectsTest {
         program("toString of numbers", "r = Integer.toString(5) + Double.toString(1.5) + Integer.toBinaryString(5);", "String r")
     )
 
+    @TestFactory
+    fun optionals() = listOf(
+        program("of and get", "r = Optional.of(5).get() + Optional.of(Optional.of(2)).get().get() * 10;"),
+        program("strings", "r = Optional.of(\"ab\").get() + Optional.ofNullable(\"c\").orElse(\"d\") + Optional.<String>empty().orElse(\"e\");", "String r"),
+        program("whether there is one", "r = (Optional.of(1).isPresent() ? 1 : 2) + (Optional.empty().isPresent() ? 10 : 20) + (Optional.ofNullable(null).isPresent() ? 100 : 200);"),
+        program("get of none", "try { Optional.empty().get(); r = 1; } catch (NoSuchElementException e) { r = 2; }"),
+        program("of null", "try { Optional.of(null); r = 1; } catch (NullPointerException e) { r = 2; }")
+    )
+
+    @Test
+    fun `what an optional gives back is what it was made of`() {
+        val values = finalValues("Scanner s = new Scanner(System.in); int x = s.nextInt(); r = Optional.of(Optional.of(x)).get().get() - x;")
+        val difference = values.single() as jcinterpret.core.memory.stack.BinaryOperationValue
+        assertEquals(difference.rhs, difference.lhs)
+    }
+
     //
     //  What is not known
     //

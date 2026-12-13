@@ -32,6 +32,7 @@ object Library {
             descriptor.isStatic && owner == "java/lang/System" && sig.methodSignature.name == "arraycopy" -> ::arraycopy
             descriptor.isStatic && owner == "java/lang/System" && sig.methodSignature.name == "getProperty" -> ::property
             descriptor.isStatic && owner == "java/util/Collections" -> collections(sig)
+            owner == OPTIONAL.className -> optional(descriptor)
             !descriptor.isStatic && owner in INPUT -> input(sig)
             !descriptor.isStatic && (owner.startsWith("java/util/") || owner == "java/lang/Iterable") -> list(sig)
             else -> pure(descriptor)
@@ -235,6 +236,63 @@ object Library {
         val rows = if (dimensions > 1) array.storage.values.toList() else emptyList()
         array.forget()
         rows.forEach { forgetArray(ctx, it, dimensions - 1) }
+    }
+
+    //
+    //  Optionals
+    //
+
+    private val OPTIONAL = ClassTypeSignature("java/util/Optional")
+    private const val VALUE = "\$value"
+    private const val PRESENT = "\$present"
+
+    private fun optionalOf(ctx: ExecutionContext, value: StackValue?): Result {
+        val obj = ctx.heapArea.allocateObject(ctx, OPTIONAL)
+        obj.store(OPTIONAL, PRESENT, PrimitiveTypeSignature.BOOLEAN, StackBoolean(value != null), ctx)
+        if (value != null) obj.store(OPTIONAL, VALUE, ClassTypeSignature.OBJECT, value, ctx)
+        return Result(obj.ref())
+    }
+
+    /** Whether an optional holds a value, and which, if it is one that the program made. */
+    private fun held(ctx: ExecutionContext, self: ReferenceValue?): Pair<Boolean, StackValue?>? {
+        if (self == null || ctx.heapArea.isNull(self)) return null
+        val obj = ctx.heapArea.peek(self) as? ConcreteObject ?: return null
+        if (!obj.has(OPTIONAL, PRESENT)) return null
+        val present = (obj.load(OPTIONAL, PRESENT, PrimitiveTypeSignature.BOOLEAN, ctx) as ConcreteValue<*>).number().toInt() != 0
+        return present to if (present) obj.load(OPTIONAL, VALUE, ClassTypeSignature.OBJECT, ctx) else null
+    }
+
+    /** An optional holds what it was made of, which is given back as it was. */
+    private fun optional(descriptor: MethodDescriptor): Model? {
+        val sig = descriptor.qualifiedSignature
+        val name = sig.methodSignature.name
+        val arguments = sig.methodSignature.typeSignature.argumentTypes.size
+        if (descriptor.isStatic) return when {
+            name == "of" && arguments == 1 -> { ctx, _, params ->
+                if (ctx.heapArea.isNull(params[0] as ReferenceValue)) throw JavaFault("java/lang/NullPointerException")
+                optionalOf(ctx, params[0])
+            }
+            name == "ofNullable" && arguments == 1 -> { ctx, _, params ->
+                val value = params[0] as ReferenceValue
+                // Whether something that came from elsewhere is null is not known
+                when {
+                    ctx.heapArea.isNull(value) -> optionalOf(ctx, null)
+                    ctx.heapArea.peek(value) is ConcreteObject || ctx.heapArea.peek(value) is BoxedObject<*> -> optionalOf(ctx, value)
+                    else -> null
+                }
+            }
+            name == "empty" && arguments == 0 -> { ctx, _, _ -> optionalOf(ctx, null) }
+            else -> null
+        }
+        return when {
+            (name == "get" || name == "orElseThrow") && arguments == 0 -> { ctx, self, _ ->
+                held(ctx, self)?.let { (present, value) -> if (present) Result(value) else throw JavaFault("java/util/NoSuchElementException") }
+            }
+            name == "orElse" && arguments == 1 -> { ctx, self, params -> held(ctx, self)?.let { (present, value) -> Result(if (present) value else params[0]) } }
+            name == "isPresent" && arguments == 0 -> { ctx, self, _ -> held(ctx, self)?.let { result(it.first) } }
+            name == "isEmpty" && arguments == 0 -> { ctx, self, _ -> held(ctx, self)?.let { result(!it.first) } }
+            else -> null
+        }
     }
 
     //
