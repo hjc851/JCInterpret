@@ -1,6 +1,8 @@
 package jcinterpret.comparison.iterative
 
 import jcinterpret.core.memory.stack.ConcreteValue
+import jcinterpret.core.memory.stack.StackValue
+import jcinterpret.core.memory.stack.SymbolicValue
 import jcinterpret.graph.execution.EdgeType
 import jcinterpret.graph.execution.GraphData
 import jcinterpret.graph.execution.NodeType
@@ -18,7 +20,8 @@ import jcinterpret.signature.TypeSignature
  * written.
  *
  * What is dropped is the readers and writers, the calls that only pass something on to another of them,
- * whether there is more to read, and what is worked out only from those.
+ * whether there is more to read, the system properties asked for, which say where to read from, and what is
+ * worked out only from those.
  */
 object InputOutput {
     private val INPUT = setOf(
@@ -68,6 +71,10 @@ object InputOutput {
 
         val dropped = BooleanArray(size) { nodes[it].type == NodeType.OBJECT && (of(it, INPUT) || of(it, OUTPUT)) }
         for (i in 0 until size) {
+            if (isCall(i) && signature(i).let { it.declaringClassSignature.className == "java/lang/System" && it.methodSignature.name == "getProperty" }) {
+                dropped[i] = true
+                supplied(i).forEach { dropped[it] = true }
+            }
             // Writing other than of what is written, such as flushing and closing
             if (writes[i] && signature(i).methodSignature.name !in WRITES) dropped[i] = true
             // Filling a buffer, which is then read a byte at a time. How much was read is of the buffer, and the buffer is of the stream
@@ -78,8 +85,14 @@ object InputOutput {
             }
         }
 
-        // Bytes that were read, and what is worked out from them alone
-        val bytes = Bytes()
+        // Bytes that were read, and what is worked out from them alone. A value straight from another is read from an array at it
+        val lookups = HashMap<SymbolicValue, StackValue>()
+        for (e in 0 until graph.edgeCount) if (graph.type(e) == EdgeType.TRANSFORMATION) {
+            val looked = nodes[graph.target(e)].content as? SymbolicValue ?: continue
+            val index = nodes[graph.source(e)].takeIf { it.type == NodeType.VALUE }?.content as? StackValue ?: continue
+            lookups[looked] = index
+        }
+        val bytes = Bytes(lookups)
         val raw = BooleanArray(size)
         for (i in 0 until size) if (nodes[i].type == NodeType.VALUE && bytes.isRaw(nodes[i].content)) raw[i] = true
         // An operation is reading if what it works out is
