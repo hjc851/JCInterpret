@@ -30,6 +30,7 @@ object Library {
         val model: Model? = when {
             descriptor.isStatic && owner == "java/util/Arrays" -> arrays(sig)
             descriptor.isStatic && owner == "java/lang/System" && sig.methodSignature.name == "arraycopy" -> ::arraycopy
+            descriptor.isStatic && owner == "java/lang/System" && sig.methodSignature.name == "getProperty" -> ::property
             descriptor.isStatic && owner == "java/util/Collections" -> collections(sig)
             !descriptor.isStatic && owner in INPUT -> input(sig)
             !descriptor.isStatic && (owner.startsWith("java/util/") || owner == "java/lang/Iterable") -> list(sig)
@@ -163,6 +164,13 @@ object Library {
             target.put(StackInt(to + i), value)
         }
         return VOID
+    }
+
+    /** A system property that is set. A default given with it is of no use, as the property is. */
+    private fun property(ctx: ExecutionContext, self: ReferenceValue?, params: Array<StackValue>): Result? {
+        val name = text(ctx, params[0]) ?: return null
+        val value = ctx.config.systemProperties[name] ?: return null
+        return Result(ctx.heapArea.getOrAllocateString(value).ref())
     }
 
     //

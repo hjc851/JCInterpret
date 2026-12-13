@@ -19,5 +19,11 @@ data class ExecutionConfig (
      * Take input to never run out: there is always more to read, and a buffer that is read into is filled.
      * Otherwise much of what is explored is of what happens when it does, at each place that it could.
      */
-    val endlessInput: Boolean = false
+    val endlessInput: Boolean = false,
+
+    /**
+     * System properties that are set, which `System.getProperty` gives. Any other is not known, so can be
+     * set or not. Judges of programming contests set `ONLINE_JUDGE`, which programs check to read from files when not.
+     */
+    val systemProperties: Map<String, String> = emptyMap()
 )

@@ -38,7 +38,10 @@ data class ConfigDocument (
     val compare: Boolean = false,
 
     /** Whether input is taken to never run out, as described in `ExecutionConfig`. */
-    val endlessInput: Boolean = true
+    val endlessInput: Boolean = true,
+
+    /** System properties that are set, as described in `ExecutionConfig`. By default those that judges set. */
+    val systemProperties: Map<String, String> = mapOf("ONLINE_JUDGE" to "true")
 ) {
     init {
         require(maxRecursiveCalls >= 0) { "maxRecursiveCalls must not be negative" }
