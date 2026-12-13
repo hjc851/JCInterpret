@@ -25,7 +25,8 @@ symbolic values. The recorded traces are turned into graphs, by which programs c
 With `"compare": true` the projects are also compared, as submissions for the same task, and the pairs written to
 `similarity.csv`. How similar independent solutions are differs greatly between tasks, so there is no similarity
 that is suspicious in itself. `standOut` is how far a pair is above what either of the two has in common with the
-other submissions, by which it is `unusual` from 3.5. It takes at least 7 projects, most of them independent.
+other submissions, by which it is `unusual` from 3.5. It takes at least 7 projects, most of them independent, and of
+fewer than about 15 a pair has to stand out further, as what the others have in common is less certain.
 
 Paths are relative to the configuration. Only `projectsRoot` and `output` are required. The others are
 described in `ConfigDocument`. Graphs are written to `graphs`, next to the output. Projects that already
@@ -118,13 +119,14 @@ by replacing `edu.kit.kastel` with `edu.uni1.group` throughout.
   scored as if they were not copies. The others do not change (IR-Plag -0.029 to 0.037, Criminal Minds -0.004 to 0.001).
 
 By a fixed similarity of 0.55, and by `standOut` from 3.5. There is one copy at a time among the independent
-solutions, other than for ConPlag, where all there are for a problem are compared. Before `InputOutput` in brackets:
+solutions, other than for ConPlag, where all there are for a problem are compared. Before `InputOutput` in brackets.
+ConPlag's are of when more ways of reading bytes were followed, which changed nothing else:
 
 | Data | 0.55 catches / flags others | `unusual` catches / flags others |
 |---|---|---|
-| IR-Plag | 97% / 57% (93% / 61%) | 34% / 2.9% (33% / 3.0%) |
-| Criminal Minds, repaired | 85% / 2.2% (88% / 2.2%) | 88% / 4.4% (97% / 2.2%) |
-| ConPlag | 93% / 59% (76% / 46%) | 37% / 0.8% (29% / 2.7%) |
+| IR-Plag | 97% / 57% (93% / 61%) | 34% / 2.7% (33% / 3.0%) |
+| Criminal Minds, repaired | 85% / 2.2% (88% / 2.2%) | 88% / 2.2% (97% / 2.2%) |
+| ConPlag | 95% / 61% (76% / 46%) | 37% / 0.9% (29% / 2.7%) |
 
 So what is `unusual` is rarely wrong, but much is missed. Of the 7 exercises of IR-Plag there are 4 of which no copies
 are found at all, as independent solutions to them are as alike as the copies. Scores rank pairs to be looked at, and
@@ -135,6 +137,10 @@ now differ a little more from each other, which halves how far 3 of its copies s
   `InputOutput`, and scores for all three had been seen before `standOut` was designed, the limit of which was not
   fitted to them.
 - Criminal Minds is small, and one of 45 pairs is 2.2%.
+- How much further a pair has to stand out among few others was measured by taking 3 to 14 others at random from
+  IR-Plag and ConPlag, which agree on it. Before it, with 5 others 4.9% and 7.9% of independent pairs were `unusual`,
+  against 2.9% and 3.0% with 14. With it they are as few with 5 as with 14, and 24% and 35% of copies are found, against
+  28% and 40% with 14. Criminal Minds, where it removes one of two independent pairs, was not used to choose it.
 - Of ConPlag, most programs have more than 200 paths, and 61% of all paths are cut short by a limit.
 
 ### Copies made by a tool

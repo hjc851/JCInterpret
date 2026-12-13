@@ -20,6 +20,9 @@ class SubmissionComparisonTest {
 
     private fun standOut(scores: Array<DoubleArray>, i: Int = 0, j: Int = 1) = SubmissionComparison.standOut(scores, i, j)
 
+    /** What it is divided by for few others. */
+    private fun few(others: Int) = 1 + 12.0 / (others * others)
+
     @Test
     fun `the same similarity can be unusual for one task and usual for another`() {
         val varied = { k: Int -> (k % 5) * 0.02 }
@@ -33,7 +36,7 @@ class SubmissionComparisonTest {
         val scores = scores(8, { 0.0 })
         for (k in 2..7) for (i in 0..1) { scores[i][k] = 0.2 + 0.2 * (k % 3); scores[k][i] = scores[i][k] }
         scores[0][1] = 1.0
-        assertEquals(0.6745 * 0.6 / 0.2, standOut(scores)!!, 1e-9)
+        assertEquals(0.6745 * 0.6 / 0.2 / few(6), standOut(scores)!!, 1e-9)
     }
 
     @Test
@@ -56,7 +59,7 @@ class SubmissionComparisonTest {
 
     @Test
     fun `no deviation at all does not make everything unusual`() {
-        assertEquals(0.6745 * 0.01 / 0.02, standOut(scores(10, { 0.5 }, Triple(0, 1, 0.51)))!!, 1e-9)
+        assertEquals(0.6745 * 0.01 / 0.02 / few(8), standOut(scores(10, { 0.5 }, Triple(0, 1, 0.51)))!!, 1e-9)
     }
 
     @Test
@@ -64,7 +67,7 @@ class SubmissionComparisonTest {
         val scores = scores(7, { 0.0 }, Triple(0, 1, 1.0))
         (2..6).forEach { k -> scores[0][k] = k * 0.1 - 0.15; scores[1][k] = k * 0.1 - 0.05 + 0.04 }
         // 0.05 0.15 0.19 0.25 0.29 | 0.35 0.39 0.45 0.49 0.59, from the middle of which half are within 0.13
-        assertEquals(0.6745 * (1.0 - 0.32) / 0.13, standOut(scores)!!, 1e-9)
+        assertEquals(0.6745 * (1.0 - 0.32) / 0.13 / few(5), standOut(scores)!!, 1e-9)
     }
 
     @Test
@@ -77,6 +80,17 @@ class SubmissionComparisonTest {
         assertEquals(28, forwards.size)
         for ((pair, value) in forwards) assertEquals(value, backwards.getValue(pair), 1e-9)
         assertTrue(forwards.values.distinct().size > 3)
+    }
+
+    @Test
+    fun `with fewer others it takes more to stand out`() {
+        // Those of both with the others are 0.26 to 0.34 alike, so 0.3 with a deviation of 0.02, however many there are
+        fun of(others: Int): Double {
+            val scores = scores(others + 2, { 0.0 }, Triple(0, 1, 0.5))
+            for (k in 2 until others + 2) for (i in 0..1) { scores[i][k] = 0.26 + 0.02 * (k % 5); scores[k][i] = scores[i][k] }
+            return standOut(scores)!!
+        }
+        for (others in listOf(5, 10, 50)) assertEquals(0.6745 * 0.2 / 0.02 / few(others), of(others), 1e-9)
     }
 
     @Test

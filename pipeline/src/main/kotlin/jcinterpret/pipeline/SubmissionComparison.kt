@@ -47,6 +47,14 @@ object SubmissionComparison {
     // What makes the deviation comparable to the standard deviation of a normal distribution
     private const val NORMAL = 0.6745
 
+    /**
+     * The median and deviation of few others are uncertain, and a deviation that is too small makes independent
+     * pairs stand out. So the result is divided by `1 + FEW / others²`: by 1.48 for 5 others, 1.24 for 7 and 1.12
+     * for 10. Taking 3 to 14 others at random from IR-Plag and ConPlag, it needs about that much to flag no more
+     * independent pairs than with 14, while as many copies stand out.
+     */
+    private const val FEW = 12.0
+
     fun compare(submissions: List<Submission>): List<PairResult> {
         val ran = submissions.filter { it.graphs.isNotEmpty() }
         val pairs = ran.indices.flatMap { i -> (i + 1 until ran.size).map { i to it } }
@@ -80,7 +88,7 @@ object SubmissionComparison {
         val usual = others.flatMap { listOf(scores[i][it], scores[j][it]) }
         val middle = median(usual)
         val deviation = median(usual.map { abs(it - middle) })
-        return NORMAL * (scores[i][j] - middle) / max(deviation, MIN_DEVIATION)
+        return NORMAL * (scores[i][j] - middle) / max(deviation, MIN_DEVIATION) / (1 + FEW / (others.size * others.size))
     }
 
     private fun median(values: List<Double>): Double {
